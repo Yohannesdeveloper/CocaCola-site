@@ -53,6 +53,7 @@ export default function ScrollVideoSequence({
   const timecodeRef = useRef<HTMLSpanElement | null>(null);
   const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSnapshotTimeRef = useRef<number>(0);
+  const settledSegmentRef = useRef<number>(0);
 
   // Refs for 60fps rAF scrubbing without per-frame React state updates
   const targetProgressRef = useRef<number>(0);
@@ -188,8 +189,7 @@ export default function ScrollVideoSequence({
   useEffect(() => {
     if (segmentCount === 0) return;
 
-    const overlap = clamp(crossfadeOverlap, 0.01, 0.15);
-    const halfOverlap = overlap / 2;
+    void crossfadeOverlap;
 
     const scheduleFrame = () => {
       if (rafIdRef.current === null) {
@@ -227,59 +227,45 @@ export default function ScrollVideoSequence({
       const nextActiveIdx = clamp(Math.floor(scaled), 0, segmentCount - 1);
 
       if (nextActiveIdx !== activeSegmentRef.current) {
+        // Snapshot the outgoing video's exact current frame to the canvas before switching
+        const prevVideo = videoRefs.current[activeSegmentRef.current];
+        const canvas = snapshotCanvasRef.current;
+        if (
+          prevVideo &&
+          prevVideo.readyState >= 2 &&
+          canvas &&
+          prevVideo.videoWidth > 0 &&
+          prevVideo.videoHeight > 0
+        ) {
+          if (
+            canvas.width !== prevVideo.videoWidth ||
+            canvas.height !== prevVideo.videoHeight
+          ) {
+            canvas.width = prevVideo.videoWidth;
+            canvas.height = prevVideo.videoHeight;
+          }
+          const ctx = canvas.getContext('2d');
+          ctx?.drawImage(prevVideo, 0, 0, canvas.width, canvas.height);
+        }
+
+        settledSegmentRef.current = -1;
         activeSegmentRef.current = nextActiveIdx;
         setActiveSegment(nextActiveIdx);
       }
 
-      // Strict sequential visibility: only activeIdx (and immediate neighbor during crossfade) can be visible
+      // Single-video lock: ONLY nextActiveIdx is ever visible/active, preventing any two videos
+      // from interfering with each other on mobile or desktop. Canvas holds the previous frame
+      // until the active video's seeked frame is 100% decoded (readyState >= 2 && !seeking).
       for (let i = 0; i < segmentCount; i++) {
         const video = videoRefs.current[i];
         const overlay = overlayRefs.current[i];
         const duration = durationsRef.current[i] || segments[i].duration;
         const maxTime = Math.max(0, duration - 0.04);
 
-        let opacity = 0;
-
-        if (i === nextActiveIdx) {
-          // Active segment: fade in 0 -> 1 over [i - halfOverlap, i + halfOverlap]
-          opacity =
-            i === 0
-              ? 1
-              : clamp((scaled - (i - halfOverlap)) / overlap, 0, 1);
-          if (i > 0 && video && video.readyState < 2) {
-            opacity = 0;
-          }
-        } else if (i === nextActiveIdx - 1) {
-          // Previous segment stays at 1 underneath until active segment is fully faded in and ready
-          const activeVideo = videoRefs.current[nextActiveIdx];
-          const activeFadeIn = clamp(
-            (scaled - (nextActiveIdx - halfOverlap)) / overlap,
-            0,
-            1
-          );
-          const activeReady = activeVideo ? activeVideo.readyState >= 2 : false;
-          opacity = activeFadeIn >= 1 && activeReady ? 0 : 1;
-        } else if (
-          i === nextActiveIdx + 1 &&
-          scaled >= nextActiveIdx + 1 - halfOverlap
-        ) {
-          // Next segment begins fading in during the final halfOverlap of active segment
-          opacity = clamp((scaled - (i - halfOverlap)) / overlap, 0, 1);
-          if (video && video.readyState < 2) {
-            opacity = 0;
-          }
-        }
-
         if (video) {
-          const isNearActive = Math.abs(i - nextActiveIdx) <= 1;
-          video.style.zIndex = String(i + 1);
-          video.style.visibility =
-            opacity > 0.001 || isNearActive ? 'visible' : 'hidden';
+          const isCurrent = i === nextActiveIdx;
 
-          if (opacity > 0.001) {
-            video.style.opacity = opacity.toFixed(4);
-            video.style.pointerEvents = 'auto';
-
+          if (isCurrent) {
             const localProgress = clamp(scaled - i, 0, 1);
             const targetTime = clamp(localProgress * maxTime, 0, maxTime);
 
@@ -297,46 +283,54 @@ export default function ScrollVideoSequence({
               video.pause();
             }
 
-            // Periodically snapshot the active decoded frame to the underlay canvas
-            // so fast mobile flicks never reveal a black background while buffering
-            const now = performance.now();
-            if (
-              opacity >= 0.98 &&
-              video.readyState >= 2 &&
-              !video.seeking &&
-              now - lastSnapshotTimeRef.current > 80 &&
-              snapshotCanvasRef.current
-            ) {
-              lastSnapshotTimeRef.current = now;
-              const canvas = snapshotCanvasRef.current;
-              if (
-                video.videoWidth > 0 &&
-                video.videoHeight > 0 &&
-                (canvas.width !== video.videoWidth ||
-                  canvas.height !== video.videoHeight)
-              ) {
-                canvas.width = video.videoWidth;
-                canvas.height = video.videoHeight;
-              }
-              const ctx = canvas.getContext('2d');
-              if (ctx && canvas.width > 0 && canvas.height > 0) {
-                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-              }
+            // Keep hidden until the newly entered segment finishes its first seek/decode;
+            // once settled, keep it continuously visible while scrubbing within the segment.
+            if (settledSegmentRef.current !== i && video.readyState >= 2 && !video.seeking) {
+              settledSegmentRef.current = i;
             }
-          } else {
-            if (video.style.opacity !== '0') {
+            const frameReady = settledSegmentRef.current === i && video.readyState >= 2;
+            if (frameReady) {
+              video.style.zIndex = '2';
+              video.style.visibility = 'visible';
+              video.style.opacity = '1';
+              video.style.pointerEvents = 'auto';
+
+              // Keep canvas snapshot fresh so any future jump is seamless
+              const now = performance.now();
+              if (
+                now - lastSnapshotTimeRef.current > 80 &&
+                snapshotCanvasRef.current
+              ) {
+                lastSnapshotTimeRef.current = now;
+                const canvas = snapshotCanvasRef.current;
+                if (
+                  video.videoWidth > 0 &&
+                  video.videoHeight > 0 &&
+                  (canvas.width !== video.videoWidth ||
+                    canvas.height !== video.videoHeight)
+                ) {
+                  canvas.width = video.videoWidth;
+                  canvas.height = video.videoHeight;
+                }
+                const ctx = canvas.getContext('2d');
+                if (ctx && canvas.width > 0 && canvas.height > 0) {
+                  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                }
+              }
+            } else {
+              // Keep canvas visible underneath while active video finishes decoding
+              needsAnotherFrame = true;
               video.style.opacity = '0';
+              video.style.visibility = 'hidden';
               video.style.pointerEvents = 'none';
             }
-            if (
-              i === nextActiveIdx + 1 &&
-              scaled >= i - 0.5 &&
-              scaled < i &&
-              video.readyState >= 1 &&
-              !video.seeking &&
-              Math.abs(video.currentTime) > TIME_EPSILON
-            ) {
-              video.currentTime = 0;
+          } else {
+            // Unconditionally lock all non-active videos out of the compositor
+            if (video.style.opacity !== '0') {
+              video.style.opacity = '0';
+              video.style.visibility = 'hidden';
+              video.style.pointerEvents = 'none';
+              video.style.zIndex = '1';
             }
             if (!video.paused) {
               video.pause();
