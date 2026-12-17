@@ -1,69 +1,116 @@
-import Image from "next/image";
+import ScrollVideoSequence, {
+  type VideoSegment,
+} from '@/components/ScrollVideoSequence';
 
-export default function Home() {
+const COCA_COLA_SEGMENTS: VideoSegment[] = [
+  {
+    id: 'coca-cola-01',
+    src: '/videos/1.mp4',
+    eyebrow: '01 — The Contour',
+    title: 'The Icon, Reimagined.',
+    subtitle:
+      'Born in 1915. Sculpted in glass so unmistakable you can recognize its silhouette by touch alone—even in the dark.',
+    duration: 3.37,
+    align: 'left',
+    metrics: [
+      { label: 'Silhouette', value: '1915 Heritage' },
+      { label: 'Vessel', value: 'Fluted Glass' },
+    ],
+  },
+  {
+    id: 'coca-cola-02',
+    src: '/videos/2.mp4',
+    eyebrow: '02 — Chilled Perfection',
+    title: '38°F. Pure Alchemy.',
+    subtitle:
+      'Micro-condensation beads along every curve, locking in crisp carbonation until the very first unmistakable pop.',
+    duration: 3.47,
+    align: 'right',
+    metrics: [
+      { label: 'Serve Temp', value: '38°F / 3.3°C' },
+      { label: 'Carbonation', value: '3.8 Vol CO₂' },
+    ],
+  },
+  {
+    id: 'coca-cola-03',
+    src: '/videos/3.mp4',
+    eyebrow: '03 — Effervescence',
+    title: 'Sparkling Craft.',
+    subtitle:
+      'Millions of pinpoint bubbles rise in synchronized brilliance, lifting rich caramel notes and bright citrus spice.',
+    duration: 3.9,
+    align: 'left',
+    metrics: [
+      { label: 'Texture', value: 'Micro-Sparkle' },
+      { label: 'Notes', value: 'Caramel & Citrus' },
+    ],
+  },
+  {
+    id: 'coca-cola-04',
+    src: '/videos/4.mp4',
+    eyebrow: '04 — The Secret Formula',
+    title: '138 Years in the Making.',
+    subtitle:
+      'A timeless symphony of botanicals, kola nut, and warm vanilla—unchanged in soul, perfected in every pour.',
+    duration: 8.5,
+    align: 'center',
+    metrics: [
+      { label: 'Origin', value: 'Atlanta, 1886' },
+      { label: 'Craft', value: 'Signature Blend' },
+    ],
+  },
+  {
+    id: 'coca-cola-05',
+    src: '/videos/5.mp4',
+    eyebrow: '05 — Kinetic Pour',
+    title: 'Taste the Uplift.',
+    subtitle:
+      'Deep amber meets crystalline ice in a slow-motion cascade engineered for pure, electric refreshment.',
+    duration: 9.8,
+    align: 'left',
+    metrics: [
+      { label: 'Clarity', value: 'Crystal Ice' },
+      { label: 'Aroma', value: 'Spiced Vanilla' },
+    ],
+  },
+  {
+    id: 'coca-cola-06',
+    src: '/videos/6.mp4',
+    eyebrow: '06 — Zero Boundaries',
+    title: 'Real Magic. Zero Sugar.',
+    subtitle:
+      'All the unmistakable bite and velvety mouthfeel of the original—crafted with zero sugar and zero compromise.',
+    duration: 6.67,
+    align: 'right',
+    metrics: [
+      { label: 'Calories', value: '0 kcal' },
+      { label: 'Taste', value: '100% Classic' },
+    ],
+  },
+  {
+    id: 'coca-cola-07',
+    src: '/videos/7.mp4',
+    eyebrow: '07 — Forever Refreshing',
+    title: 'Open Happiness.',
+    subtitle:
+      'More than a beverage—a global ritual of connection, celebration, and timeless industrial design.',
+    duration: 3.27,
+    align: 'left',
+    metrics: [
+      { label: 'Reach', value: '200+ Countries' },
+      { label: 'Edition', value: 'Signature Series' },
+    ],
+  },
+];
+
+export default function HomePage() {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+    <main className="min-h-screen">
+      <ScrollVideoSequence
+        segments={COCA_COLA_SEGMENTS}
+        brandName="Coca-Cola"
+        brandTagline="Signature Series"
+      />
+    </main>
   );
 }

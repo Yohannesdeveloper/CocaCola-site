@@ -1,26 +1,91 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+:root,
+html.dark {
+  --neu-bg: #0c0d10;
+  --neu-surface: rgba(20, 22, 27, 0.6);
+  --neu-surface-solid: #14161b;
+  --neu-border: rgba(255, 255, 255, 0.08);
+  --neu-text: #f5f5f7;
+  --neu-muted: #9ca3af;
+  --neu-shadow-out: 10px 10px 24px rgba(0, 0, 0, 0.78), -6px -6px 16px rgba(255, 255, 255, 0.045);
+  --neu-shadow-sm: 5px 5px 12px rgba(0, 0, 0, 0.7), -3px -3px 8px rgba(255, 255, 255, 0.04);
+  --neu-shadow-in: inset 4px 4px 10px rgba(0, 0, 0, 0.8), inset -3px -3px 8px rgba(255, 255, 255, 0.045);
+  --neu-vignette: linear-gradient(to top, rgba(8, 9, 12, 0.82) 0%, rgba(8, 9, 12, 0.18) 45%, rgba(8, 9, 12, 0.55) 100%);
+  --coca-red: #f40009;
+  --coca-red-glow: 0 0 18px rgba(244, 0, 9, 0.55);
 }
 
+html.light {
+  --neu-bg: #eae6e1;
+  --neu-surface: rgba(238, 234, 229, 0.72);
+  --neu-surface-solid: #eae6e1;
+  --neu-border: rgba(255, 255, 255, 0.65);
+  --neu-text: #161618;
+  --neu-muted: #5a5856;
+  --neu-shadow-out: 12px 12px 26px rgba(174, 168, 160, 0.55), -10px -10px 24px rgba(255, 255, 255, 0.88);
+  --neu-shadow-sm: 5px 5px 12px rgba(174, 168, 160, 0.5), -5px -5px 12px rgba(255, 255, 255, 0.85);
+  --neu-shadow-in: inset 4px 4px 10px rgba(174, 168, 160, 0.55), inset -4px -4px 10px rgba(255, 255, 255, 0.9);
+  --neu-vignette: linear-gradient(to top, rgba(0, 0, 0, 0.12) 0%, transparent 20%, transparent 85%, rgba(0, 0, 0, 0.06) 100%);
+  --coca-red: #e50009;
+  --coca-red-glow: 0 0 16px rgba(229, 0, 9, 0.42);
+}
+
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--neu-bg);
+  color: var(--neu-text);
+  transition: background-color 0.4s ease, color 0.4s ease;
+}
+
+.neu-card {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-out);
+  backdrop-filter: blur(10px) saturate(120%);
+  -webkit-backdrop-filter: blur(10px) saturate(120%);
+  transition: background 0.4s ease, border-color 0.4s ease, box-shadow 0.4s ease;
+}
+
+.neu-pill {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-sm);
+  backdrop-filter: blur(10px) saturate(120%);
+  -webkit-backdrop-filter: blur(10px) saturate(120%);
+  transition: all 0.3s ease;
+}
+
+.neu-inset {
+  background: var(--neu-surface-solid);
+  box-shadow: var(--neu-shadow-in);
+  transition: background 0.3s ease, box-shadow 0.3s ease;
+}
+
+.neu-vignette {
+  background: var(--neu-vignette);
+  transition: background 0.4s ease;
+}
+
+/* Minimalist scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--neu-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(244, 0, 9, 0.45);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 0, 9, 0.8);
 }
