@@ -51,6 +51,8 @@ export default function ScrollVideoSequence({
   const progressLineRef = useRef<HTMLDivElement | null>(null);
   const scrollHintRef = useRef<HTMLDivElement | null>(null);
   const timecodeRef = useRef<HTMLSpanElement | null>(null);
+  const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastSnapshotTimeRef = useRef<number>(0);
 
   // Refs for 60fps rAF scrubbing without per-frame React state updates
   const targetProgressRef = useRef<number>(0);
@@ -127,13 +129,16 @@ export default function ScrollVideoSequence({
     };
   }, [segmentCount]);
 
-  // Sequential background preload (0 -> 1 -> 2 -> ... -> 6) so videos buffer in exact order
+  // Windowed preloading: cap active decoders on mobile (<= 3) to prevent hardware decoder eviction
   useEffect(() => {
     if (segmentCount === 0) return;
 
-    // Upgrade preload="auto" and trigger load() on mobile browsers that ignore dynamic preload changes
+    const isMobile =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(pointer: coarse)').matches;
+
     const upgradeOrder = (idx: number) => {
-      if (idx >= segmentCount) return;
+      if (idx < 0 || idx >= segmentCount) return;
       const video = videoRefs.current[idx];
       if (!video) return;
       if (video.preload !== 'auto') {
@@ -144,12 +149,15 @@ export default function ScrollVideoSequence({
       }
     };
 
-    // Prioritize active segment and its immediate neighbors, then fill sequentially
-    const start = Math.max(0, activeSegment);
-    const end = Math.min(segmentCount - 1, activeSegment + 2);
+    // Always prioritize active segment and immediate neighbors
+    const start = Math.max(0, activeSegment - 1);
+    const end = Math.min(segmentCount - 1, activeSegment + 1);
     for (let i = start; i <= end; i++) {
       upgradeOrder(i);
     }
+
+    // On desktop, also warm remaining segments in background; on mobile keep <= 3 decoders active
+    if (isMobile) return;
 
     const timer = window.setTimeout(() => {
       for (let i = 0; i < segmentCount; i++) {
@@ -263,7 +271,11 @@ export default function ScrollVideoSequence({
         }
 
         if (video) {
+          const isNearActive = Math.abs(i - nextActiveIdx) <= 1;
           video.style.zIndex = String(i + 1);
+          video.style.visibility =
+            opacity > 0.001 || isNearActive ? 'visible' : 'hidden';
+
           if (opacity > 0.001) {
             video.style.opacity = opacity.toFixed(4);
             video.style.pointerEvents = 'auto';
@@ -284,13 +296,40 @@ export default function ScrollVideoSequence({
             if (!video.paused) {
               video.pause();
             }
+
+            // Periodically snapshot the active decoded frame to the underlay canvas
+            // so fast mobile flicks never reveal a black background while buffering
+            const now = performance.now();
+            if (
+              opacity >= 0.98 &&
+              video.readyState >= 2 &&
+              !video.seeking &&
+              now - lastSnapshotTimeRef.current > 80 &&
+              snapshotCanvasRef.current
+            ) {
+              lastSnapshotTimeRef.current = now;
+              const canvas = snapshotCanvasRef.current;
+              if (
+                video.videoWidth > 0 &&
+                video.videoHeight > 0 &&
+                (canvas.width !== video.videoWidth ||
+                  canvas.height !== video.videoHeight)
+              ) {
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+              }
+              const ctx = canvas.getContext('2d');
+              if (ctx && canvas.width > 0 && canvas.height > 0) {
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              }
+            }
           } else {
             if (video.style.opacity !== '0') {
               video.style.opacity = '0';
               video.style.pointerEvents = 'none';
             }
             if (
-              i > 0 &&
+              i === nextActiveIdx + 1 &&
               scaled >= i - 0.5 &&
               scaled < i &&
               video.readyState >= 1 &&
@@ -362,9 +401,11 @@ export default function ScrollVideoSequence({
       passive: true,
     });
 
-    // Unlock video loading on iOS Safari / mobile browsers on first touch
+    // Unlock active + next video loading on iOS Safari / mobile browsers on first touch
     const unlockMobileVideos = () => {
-      videoRefs.current.forEach((v) => {
+      const idx = activeSegmentRef.current;
+      [idx, idx + 1].forEach((i) => {
+        const v = videoRefs.current[i];
         if (v && v.readyState === 0) {
           v.preload = 'auto';
           v.load();
@@ -549,6 +590,13 @@ export default function ScrollVideoSequence({
 
       {/* Single pinned viewport stage (dvh for mobile address-bar stability) */}
       <div className="sticky top-0 h-[100dvh] w-full overflow-hidden bg-black">
+        {/* Last-good-frame canvas underlay prevents black flashes during fast mobile flicks */}
+        <canvas
+          ref={snapshotCanvasRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 h-full w-full object-contain sm:object-cover"
+        />
+
         {/* Stacked video layers: contain on portrait mobile so 16:9 subject isn't cropped, cover on larger screens */}
         {segments.map((segment, idx) => (
           <video
