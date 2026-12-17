@@ -16,6 +16,7 @@ export interface VideoSegment {
   eyebrow?: string;
   align?: 'left' | 'center' | 'right';
   metrics?: VideoCalloutMetric[];
+  hideOverlay?: boolean;
 }
 
 export interface ScrollVideoSequenceProps {
@@ -53,7 +54,6 @@ export default function ScrollVideoSequence({
   const timecodeRef = useRef<HTMLSpanElement | null>(null);
   const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSnapshotTimeRef = useRef<number>(0);
-  const settledSegmentRef = useRef<number>(0);
 
   // Refs for 60fps rAF scrubbing without per-frame React state updates
   const targetProgressRef = useRef<number>(0);
@@ -189,7 +189,8 @@ export default function ScrollVideoSequence({
   useEffect(() => {
     if (segmentCount === 0) return;
 
-    void crossfadeOverlap;
+    const overlap = clamp(crossfadeOverlap, 0.01, 0.15);
+    const halfOverlap = overlap / 2;
 
     const scheduleFrame = () => {
       if (rafIdRef.current === null) {
@@ -227,45 +228,59 @@ export default function ScrollVideoSequence({
       const nextActiveIdx = clamp(Math.floor(scaled), 0, segmentCount - 1);
 
       if (nextActiveIdx !== activeSegmentRef.current) {
-        // Snapshot the outgoing video's exact current frame to the canvas before switching
-        const prevVideo = videoRefs.current[activeSegmentRef.current];
-        const canvas = snapshotCanvasRef.current;
-        if (
-          prevVideo &&
-          prevVideo.readyState >= 2 &&
-          canvas &&
-          prevVideo.videoWidth > 0 &&
-          prevVideo.videoHeight > 0
-        ) {
-          if (
-            canvas.width !== prevVideo.videoWidth ||
-            canvas.height !== prevVideo.videoHeight
-          ) {
-            canvas.width = prevVideo.videoWidth;
-            canvas.height = prevVideo.videoHeight;
-          }
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(prevVideo, 0, 0, canvas.width, canvas.height);
-        }
-
-        settledSegmentRef.current = -1;
         activeSegmentRef.current = nextActiveIdx;
         setActiveSegment(nextActiveIdx);
       }
 
-      // Single-video lock: ONLY nextActiveIdx is ever visible/active, preventing any two videos
-      // from interfering with each other on mobile or desktop. Canvas holds the previous frame
-      // until the active video's seeked frame is 100% decoded (readyState >= 2 && !seeking).
+      // Strict sequential visibility: only activeIdx (and immediate neighbor during crossfade) can be visible
       for (let i = 0; i < segmentCount; i++) {
         const video = videoRefs.current[i];
         const overlay = overlayRefs.current[i];
         const duration = durationsRef.current[i] || segments[i].duration;
         const maxTime = Math.max(0, duration - 0.04);
 
-        if (video) {
-          const isCurrent = i === nextActiveIdx;
+        let opacity = 0;
 
-          if (isCurrent) {
+        if (i === nextActiveIdx) {
+          // Active segment: fade in 0 -> 1 over [i - halfOverlap, i + halfOverlap]
+          opacity =
+            i === 0
+              ? 1
+              : clamp((scaled - (i - halfOverlap)) / overlap, 0, 1);
+          if (i > 0 && video && video.readyState < 2) {
+            opacity = 0;
+          }
+        } else if (i === nextActiveIdx - 1) {
+          // Previous segment stays at 1 underneath until active segment is fully faded in and ready
+          const activeVideo = videoRefs.current[nextActiveIdx];
+          const activeFadeIn = clamp(
+            (scaled - (nextActiveIdx - halfOverlap)) / overlap,
+            0,
+            1
+          );
+          const activeReady = activeVideo ? activeVideo.readyState >= 2 : false;
+          opacity = activeFadeIn >= 1 && activeReady ? 0 : 1;
+        } else if (
+          i === nextActiveIdx + 1 &&
+          scaled >= nextActiveIdx + 1 - halfOverlap
+        ) {
+          // Next segment begins fading in during the final halfOverlap of active segment
+          opacity = clamp((scaled - (i - halfOverlap)) / overlap, 0, 1);
+          if (video && video.readyState < 2) {
+            opacity = 0;
+          }
+        }
+
+        if (video) {
+          const isNearActive = Math.abs(i - nextActiveIdx) <= 1;
+          video.style.zIndex = String(i + 1);
+          video.style.visibility =
+            opacity > 0.001 || isNearActive ? 'visible' : 'hidden';
+
+          if (opacity > 0.001) {
+            video.style.opacity = opacity.toFixed(4);
+            video.style.pointerEvents = 'auto';
+
             const localProgress = clamp(scaled - i, 0, 1);
             const targetTime = clamp(localProgress * maxTime, 0, maxTime);
 
@@ -283,54 +298,46 @@ export default function ScrollVideoSequence({
               video.pause();
             }
 
-            // Keep hidden until the newly entered segment finishes its first seek/decode;
-            // once settled, keep it continuously visible while scrubbing within the segment.
-            if (settledSegmentRef.current !== i && video.readyState >= 2 && !video.seeking) {
-              settledSegmentRef.current = i;
-            }
-            const frameReady = settledSegmentRef.current === i && video.readyState >= 2;
-            if (frameReady) {
-              video.style.zIndex = '2';
-              video.style.visibility = 'visible';
-              video.style.opacity = '1';
-              video.style.pointerEvents = 'auto';
-
-              // Keep canvas snapshot fresh so any future jump is seamless
-              const now = performance.now();
+            // Periodically snapshot the active decoded frame to the underlay canvas
+            // so fast mobile flicks never reveal a black background while buffering
+            const now = performance.now();
+            if (
+              opacity >= 0.98 &&
+              video.readyState >= 2 &&
+              !video.seeking &&
+              now - lastSnapshotTimeRef.current > 80 &&
+              snapshotCanvasRef.current
+            ) {
+              lastSnapshotTimeRef.current = now;
+              const canvas = snapshotCanvasRef.current;
               if (
-                now - lastSnapshotTimeRef.current > 80 &&
-                snapshotCanvasRef.current
+                video.videoWidth > 0 &&
+                video.videoHeight > 0 &&
+                (canvas.width !== video.videoWidth ||
+                  canvas.height !== video.videoHeight)
               ) {
-                lastSnapshotTimeRef.current = now;
-                const canvas = snapshotCanvasRef.current;
-                if (
-                  video.videoWidth > 0 &&
-                  video.videoHeight > 0 &&
-                  (canvas.width !== video.videoWidth ||
-                    canvas.height !== video.videoHeight)
-                ) {
-                  canvas.width = video.videoWidth;
-                  canvas.height = video.videoHeight;
-                }
-                const ctx = canvas.getContext('2d');
-                if (ctx && canvas.width > 0 && canvas.height > 0) {
-                  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-                }
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
               }
-            } else {
-              // Keep canvas visible underneath while active video finishes decoding
-              needsAnotherFrame = true;
-              video.style.opacity = '0';
-              video.style.visibility = 'hidden';
-              video.style.pointerEvents = 'none';
+              const ctx = canvas.getContext('2d');
+              if (ctx && canvas.width > 0 && canvas.height > 0) {
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              }
             }
           } else {
-            // Unconditionally lock all non-active videos out of the compositor
             if (video.style.opacity !== '0') {
               video.style.opacity = '0';
-              video.style.visibility = 'hidden';
               video.style.pointerEvents = 'none';
-              video.style.zIndex = '1';
+            }
+            if (
+              i === nextActiveIdx + 1 &&
+              scaled >= i - 0.5 &&
+              scaled < i &&
+              video.readyState >= 1 &&
+              !video.seeking &&
+              Math.abs(video.currentTime) > TIME_EPSILON
+            ) {
+              video.currentTime = 0;
             }
             if (!video.paused) {
               video.pause();
@@ -536,9 +543,8 @@ export default function ScrollVideoSequence({
         >
           <span className="neu-inset relative flex h-7 w-13 items-center rounded-full p-1">
             <span
-              className={`flex h-5 w-5 items-center justify-center rounded-full transition-all duration-300 ${
-                theme === 'light' ? 'translate-x-6' : 'translate-x-0'
-              }`}
+              className={`flex h-5 w-5 items-center justify-center rounded-full transition-all duration-300 ${theme === 'light' ? 'translate-x-6' : 'translate-x-0'
+                }`}
               style={{
                 backgroundColor:
                   theme === 'light' ? '#ffffff' : 'var(--coca-red)',
@@ -604,9 +610,8 @@ export default function ScrollVideoSequence({
             playsInline
             preload={idx === 0 ? 'auto' : 'metadata'}
             aria-label={segment.title}
-            className={`absolute inset-0 h-full w-full transform-gpu object-contain sm:object-cover will-change-[opacity] ${
-              idx === 0 ? 'opacity-100' : 'pointer-events-none opacity-0'
-            }`}
+            className={`absolute inset-0 h-full w-full transform-gpu object-contain sm:object-cover will-change-[opacity] ${idx === 0 ? 'opacity-100' : 'pointer-events-none opacity-0'
+              }`}
           />
         ))}
 
@@ -619,6 +624,9 @@ export default function ScrollVideoSequence({
         {/* Neumorphic Overlay Callout Cards for all 7 Coca-Cola Chapters */}
         <div className="pointer-events-none absolute inset-0 z-20 mx-auto max-w-7xl px-4 sm:px-10 lg:px-14">
           {segments.map((segment, idx) => {
+            if (segment.hideOverlay) {
+              return null;
+            }
             const align = segment.align ?? 'left';
             const alignmentClasses =
               align === 'center'
@@ -633,19 +641,17 @@ export default function ScrollVideoSequence({
                 ref={(el) => {
                   overlayRefs.current[idx] = el;
                 }}
-                className={`neu-card absolute inset-x-3 bottom-14 flex flex-col gap-2.5 rounded-2xl p-4 will-change-[opacity,transform] sm:inset-x-10 sm:bottom-16 sm:gap-3 sm:rounded-3xl sm:p-6 lg:inset-x-14 ${alignmentClasses} ${
-                  idx === 0 ? 'opacity-100' : 'pointer-events-none opacity-0'
-                }`}
+                className={`neu-card absolute inset-x-3 bottom-14 flex flex-col gap-2.5 rounded-2xl p-4 will-change-[opacity,transform] sm:inset-x-10 sm:bottom-16 sm:gap-3 sm:rounded-3xl sm:p-6 lg:inset-x-14 ${alignmentClasses} ${idx === 0 ? 'opacity-100' : 'pointer-events-none opacity-0'
+                  }`}
               >
                 {/* Crimson Accent + Eyebrow */}
                 <div
-                  className={`flex items-center gap-2.5 ${
-                    align === 'center'
-                      ? 'justify-center'
-                      : align === 'right'
-                        ? 'justify-end'
-                        : 'justify-start'
-                  }`}
+                  className={`flex items-center gap-2.5 ${align === 'center'
+                    ? 'justify-center'
+                    : align === 'right'
+                      ? 'justify-end'
+                      : 'justify-start'
+                    }`}
                 >
                   <span
                     className="h-1.5 w-6 rounded-full"
@@ -677,13 +683,12 @@ export default function ScrollVideoSequence({
 
                 {segment.metrics && segment.metrics.length > 0 && (
                   <div
-                    className={`mt-1 flex flex-wrap gap-3 pt-1 ${
-                      align === 'center'
-                        ? 'justify-center'
-                        : align === 'right'
-                          ? 'justify-end'
-                          : 'justify-start'
-                    }`}
+                    className={`mt-1 flex flex-wrap gap-3 pt-1 ${align === 'center'
+                      ? 'justify-center'
+                      : align === 'right'
+                        ? 'justify-end'
+                        : 'justify-start'
+                      }`}
                   >
                     {segment.metrics.map((metric) => (
                       <div
@@ -744,11 +749,10 @@ export default function ScrollVideoSequence({
                   className="group flex items-center gap-2.5 py-0.5 text-right focus:outline-none"
                 >
                   <span
-                    className={`font-mono text-[10px] font-semibold tracking-[0.18em] transition-all duration-300 ${
-                      isActive
-                        ? 'opacity-100'
-                        : 'opacity-40 group-hover:opacity-100'
-                    }`}
+                    className={`font-mono text-[10px] font-semibold tracking-[0.18em] transition-all duration-300 ${isActive
+                      ? 'opacity-100'
+                      : 'opacity-40 group-hover:opacity-100'
+                      }`}
                     style={{
                       color: isActive ? 'var(--coca-red)' : 'var(--neu-muted)',
                     }}
@@ -756,9 +760,8 @@ export default function ScrollVideoSequence({
                     {labelNumber}
                   </span>
                   <span
-                    className={`block rounded-full transition-all duration-300 ${
-                      isActive ? 'h-2.5 w-2.5 scale-110' : 'h-1.5 w-1.5 opacity-45 group-hover:opacity-90'
-                    }`}
+                    className={`block rounded-full transition-all duration-300 ${isActive ? 'h-2.5 w-2.5 scale-110' : 'h-1.5 w-1.5 opacity-45 group-hover:opacity-90'
+                      }`}
                     style={{
                       backgroundColor: isActive
                         ? 'var(--coca-red)'

@@ -96,6 +96,7 @@ const COCA_COLA_SEGMENTS: VideoSegment[] = [
       'More than a beverage—a global ritual of connection, celebration, and timeless industrial design.',
     duration: 3.27,
     align: 'left',
+    hideOverlay: true,
     metrics: [
       { label: 'Reach', value: '200+ Countries' },
       { label: 'Edition', value: 'Signature Series' },
