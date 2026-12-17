@@ -54,6 +54,7 @@ export default function ScrollVideoSequence({
   const timecodeRef = useRef<HTMLSpanElement | null>(null);
   const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSnapshotTimeRef = useRef<number>(0);
+  const blobUrlsRef = useRef<(string | null)[]>([]);
 
   // Refs for 60fps rAF scrubbing without per-frame React state updates
   const targetProgressRef = useRef<number>(0);
@@ -130,44 +131,68 @@ export default function ScrollVideoSequence({
     };
   }, [segmentCount]);
 
-  // Windowed preloading: cap active decoders on mobile (<= 3) to prevent hardware decoder eviction
+  // Sequential RAM-caching preloader: fetches each MP4 once into a Blob URL so
+  // deployment scrubbing never triggers HTTP 206 Range round-trips to the CDN.
   useEffect(() => {
     if (segmentCount === 0) return;
 
-    const isMobile =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(pointer: coarse)').matches;
+    const controller = new AbortController();
+    let cancelled = false;
+    const createdUrls: string[] = [];
 
-    const upgradeOrder = (idx: number) => {
-      if (idx < 0 || idx >= segmentCount) return;
-      const video = videoRefs.current[idx];
-      if (!video) return;
-      if (video.preload !== 'auto') {
-        video.preload = 'auto';
-      }
-      if (video.readyState === 0) {
-        video.load();
+    const prefetchIntoRam = async () => {
+      for (let i = 0; i < segmentCount; i++) {
+        if (cancelled) break;
+        if (blobUrlsRef.current[i]) continue;
+
+        try {
+          const res = await fetch(segments[i].src, {
+            signal: controller.signal,
+            cache: 'force-cache',
+          });
+          if (!res.ok || cancelled) continue;
+
+          const blob = await res.blob();
+          if (cancelled) break;
+
+          const blobUrl = URL.createObjectURL(blob);
+          createdUrls.push(blobUrl);
+          blobUrlsRef.current[i] = blobUrl;
+
+          const video = videoRefs.current[i];
+          if (video) {
+            const wasActive = activeSegmentRef.current === i;
+            const savedTime = video.currentTime;
+            video.src = blobUrl;
+            video.preload = 'auto';
+            video.load();
+
+            if (wasActive && savedTime > 0) {
+              const restoreTime = () => {
+                video.currentTime = savedTime;
+                video.removeEventListener('loadedmetadata', restoreTime);
+              };
+              video.addEventListener('loadedmetadata', restoreTime);
+            }
+          }
+        } catch {
+          // Ignore abort or network errors; video falls back to its direct URL
+        }
       }
     };
 
-    // Always prioritize active segment and immediate neighbors
-    const start = Math.max(0, activeSegment - 1);
-    const end = Math.min(segmentCount - 1, activeSegment + 1);
-    for (let i = start; i <= end; i++) {
-      upgradeOrder(i);
-    }
+    // Start background RAM caching right after initial paint
+    const startTimer = window.setTimeout(() => {
+      void prefetchIntoRam();
+    }, 150);
 
-    // On desktop, also warm remaining segments in background; on mobile keep <= 3 decoders active
-    if (isMobile) return;
-
-    const timer = window.setTimeout(() => {
-      for (let i = 0; i < segmentCount; i++) {
-        upgradeOrder(i);
-      }
-    }, 600);
-
-    return () => window.clearTimeout(timer);
-  }, [activeSegment, segmentCount]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      controller.abort();
+      createdUrls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [segmentCount, segments]);
 
   // Compute global scroll progress [0, 1] across the tall outer container
   const updateTargetScrollProgress = useCallback(() => {
