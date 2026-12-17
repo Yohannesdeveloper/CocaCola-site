@@ -131,11 +131,16 @@ export default function ScrollVideoSequence({
   useEffect(() => {
     if (segmentCount === 0) return;
 
+    // Upgrade preload="auto" and trigger load() on mobile browsers that ignore dynamic preload changes
     const upgradeOrder = (idx: number) => {
       if (idx >= segmentCount) return;
       const video = videoRefs.current[idx];
-      if (video && video.preload !== 'auto') {
+      if (!video) return;
+      if (video.preload !== 'auto') {
         video.preload = 'auto';
+      }
+      if (video.readyState === 0) {
+        video.load();
       }
     };
 
@@ -350,7 +355,24 @@ export default function ScrollVideoSequence({
     window.addEventListener('scroll', handleScrollOrResize, {
       passive: true,
     });
+    window.addEventListener('touchmove', handleScrollOrResize, {
+      passive: true,
+    });
     window.addEventListener('resize', handleScrollOrResize, {
+      passive: true,
+    });
+
+    // Unlock video loading on iOS Safari / mobile browsers on first touch
+    const unlockMobileVideos = () => {
+      videoRefs.current.forEach((v) => {
+        if (v && v.readyState === 0) {
+          v.preload = 'auto';
+          v.load();
+        }
+      });
+    };
+    window.addEventListener('touchstart', unlockMobileVideos, {
+      once: true,
       passive: true,
     });
 
@@ -365,7 +387,9 @@ export default function ScrollVideoSequence({
 
     return () => {
       window.removeEventListener('scroll', handleScrollOrResize);
+      window.removeEventListener('touchmove', handleScrollOrResize);
       window.removeEventListener('resize', handleScrollOrResize);
+      window.removeEventListener('touchstart', unlockMobileVideos);
       videos.forEach((v) => {
         v?.removeEventListener('seeked', scheduleFrame);
         v?.removeEventListener('loadeddata', scheduleFrame);
@@ -437,7 +461,19 @@ export default function ScrollVideoSequence({
           </span>
         </div>
 
-        {/* Center Active Chapter Telemetry Pill */}
+        {/* Mobile Chapter Pill (< md) */}
+        {currentSegment && (
+          <div className="neu-pill pointer-events-auto flex items-center gap-2 rounded-full px-3 py-1.5 md:hidden">
+            <span
+              className="font-mono text-[10px] font-semibold tracking-[0.18em]"
+              style={{ color: 'var(--coca-red)' }}
+            >
+              {activeChapterLabel}/{totalChapterLabel}
+            </span>
+          </div>
+        )}
+
+        {/* Center Active Chapter Telemetry Pill (Desktop) */}
         {currentSegment && (
           <div className="neu-pill pointer-events-auto hidden items-center gap-3 rounded-full px-4 py-2 md:flex">
             <span
@@ -511,9 +547,9 @@ export default function ScrollVideoSequence({
         </button>
       </header>
 
-      {/* Single pinned viewport stage */}
-      <div className="sticky top-0 h-screen w-full overflow-hidden bg-black">
-        {/* Stacked video layers */}
+      {/* Single pinned viewport stage (dvh for mobile address-bar stability) */}
+      <div className="sticky top-0 h-[100dvh] w-full overflow-hidden bg-black">
+        {/* Stacked video layers: contain on portrait mobile so 16:9 subject isn't cropped, cover on larger screens */}
         {segments.map((segment, idx) => (
           <video
             key={segment.id}
@@ -526,7 +562,7 @@ export default function ScrollVideoSequence({
             playsInline
             preload={idx === 0 ? 'auto' : 'metadata'}
             aria-label={segment.title}
-            className={`absolute inset-0 h-full w-full transform-gpu object-cover will-change-[opacity] ${
+            className={`absolute inset-0 h-full w-full transform-gpu object-contain sm:object-cover will-change-[opacity] ${
               idx === 0 ? 'opacity-100' : 'pointer-events-none opacity-0'
             }`}
           />
@@ -555,7 +591,7 @@ export default function ScrollVideoSequence({
                 ref={(el) => {
                   overlayRefs.current[idx] = el;
                 }}
-                className={`neu-card absolute inset-x-4 bottom-14 flex flex-col gap-3 rounded-3xl p-5 will-change-[opacity,transform] sm:inset-x-10 sm:bottom-16 sm:p-6 lg:inset-x-14 ${alignmentClasses} ${
+                className={`neu-card absolute inset-x-3 bottom-14 flex flex-col gap-2.5 rounded-2xl p-4 will-change-[opacity,transform] sm:inset-x-10 sm:bottom-16 sm:gap-3 sm:rounded-3xl sm:p-6 lg:inset-x-14 ${alignmentClasses} ${
                   idx === 0 ? 'opacity-100' : 'pointer-events-none opacity-0'
                 }`}
               >
