@@ -62,12 +62,8 @@ export default function ScrollVideoSequence({
   const segmentCount = segments.length;
   const totalDuration = segments.reduce((acc, s) => acc + s.duration, 0);
 
-  // React state only for discrete UI transitions (loading overlay, active chapter, theme)
+  // React state only for discrete UI transitions (active chapter, theme)
   const [activeSegment, setActiveSegment] = useState<number>(0);
-  const [loadProgress, setLoadProgress] = useState<number>(
-    segmentCount === 0 ? 100 : 0
-  );
-  const [isReady, setIsReady] = useState<boolean>(segmentCount === 0);
   const [theme, setTheme] = useState<ThemeMode>('dark');
 
   // Sync theme class on <html>
@@ -97,29 +93,9 @@ export default function ScrollVideoSequence({
     });
   }, [segments]);
 
-  // Track initial preloading & metadata readiness
+  // Sync metadata durations without blocking initial render
   useEffect(() => {
     if (segmentCount === 0) return;
-
-    let cancelled = false;
-    const readyFlags = new Array<boolean>(segmentCount).fill(false);
-    const metaFlags = new Array<boolean>(segmentCount).fill(false);
-
-    const updateLoadingState = () => {
-      if (cancelled) return;
-      const metaCount = metaFlags.filter(Boolean).length;
-      const readyCount = readyFlags.filter(Boolean).length;
-      const pct = Math.round(
-        ((metaCount * 0.4 + readyCount * 0.6) / segmentCount) * 100
-      );
-      setLoadProgress((prev) => Math.max(prev, pct));
-
-      // Ready to scrub immediately once the first video has its first frame
-      if (readyFlags[0] && metaFlags[0]) {
-        setLoadProgress(100);
-        setIsReady(true);
-      }
-    };
 
     const cleanups: Array<() => void> = [];
 
@@ -130,67 +106,54 @@ export default function ScrollVideoSequence({
         if (Number.isFinite(video.duration) && video.duration > 0) {
           durationsRef.current[idx] = video.duration;
         }
-        metaFlags[idx] = true;
         video.pause();
-        updateLoadingState();
       };
 
-      const handleCanPlay = () => {
-        readyFlags[idx] = true;
-        video.pause();
-        updateLoadingState();
-      };
-
-      // Only eagerly load the first video on mount so initial open is instant;
-      // remaining videos start with metadata and upgrade progressively.
       if (idx === 0 && video.readyState === 0) {
         video.load();
       }
       if (video.readyState >= 1) {
         handleLoadedMetadata();
       }
-      if (video.readyState >= 2) {
-        handleCanPlay();
-      }
 
       video.addEventListener('loadedmetadata', handleLoadedMetadata);
-      video.addEventListener('loadeddata', handleCanPlay);
-      video.addEventListener('canplay', handleCanPlay);
-
       cleanups.push(() => {
         video.removeEventListener('loadedmetadata', handleLoadedMetadata);
-        video.removeEventListener('loadeddata', handleCanPlay);
-        video.removeEventListener('canplay', handleCanPlay);
       });
     });
 
-    // Short safety fallback so slow connections never stall initial render
-    const fallbackTimer = window.setTimeout(() => {
-      if (!cancelled) {
-        setLoadProgress(100);
-        setIsReady(true);
-      }
-    }, 1500);
-
     return () => {
-      cancelled = true;
-      window.clearTimeout(fallbackTimer);
       cleanups.forEach((fn) => fn());
     };
   }, [segmentCount]);
 
-  // Progressively upgrade preload="auto" for active and neighboring segments
+  // Sequential background preload (0 -> 1 -> 2 -> ... -> 6) so videos buffer in exact order
   useEffect(() => {
-    if (!isReady) return;
-    const start = Math.max(0, activeSegment - 1);
-    const end = Math.min(segmentCount - 1, activeSegment + 2);
-    for (let i = start; i <= end; i++) {
-      const video = videoRefs.current[i];
+    if (segmentCount === 0) return;
+
+    const upgradeOrder = (idx: number) => {
+      if (idx >= segmentCount) return;
+      const video = videoRefs.current[idx];
       if (video && video.preload !== 'auto') {
         video.preload = 'auto';
       }
+    };
+
+    // Prioritize active segment and its immediate neighbors, then fill sequentially
+    const start = Math.max(0, activeSegment);
+    const end = Math.min(segmentCount - 1, activeSegment + 2);
+    for (let i = start; i <= end; i++) {
+      upgradeOrder(i);
     }
-  }, [activeSegment, isReady, segmentCount]);
+
+    const timer = window.setTimeout(() => {
+      for (let i = 0; i < segmentCount; i++) {
+        upgradeOrder(i);
+      }
+    }, 600);
+
+    return () => window.clearTimeout(timer);
+  }, [activeSegment, segmentCount]);
 
   // Compute global scroll progress [0, 1] across the tall outer container
   const updateTargetScrollProgress = useCallback(() => {
@@ -255,34 +218,43 @@ export default function ScrollVideoSequence({
         setActiveSegment(nextActiveIdx);
       }
 
-      // Update each video's layered opacity, z-index, and scrubbed currentTime
+      // Strict sequential visibility: only activeIdx (and immediate neighbor during crossfade) can be visible
       for (let i = 0; i < segmentCount; i++) {
         const video = videoRefs.current[i];
         const overlay = overlayRefs.current[i];
         const duration = durationsRef.current[i] || segments[i].duration;
         const maxTime = Math.max(0, duration - 0.04);
 
-        const fadeIn =
-          i === 0
-            ? 1
-            : clamp((scaled - (i - halfOverlap)) / overlap, 0, 1);
+        let opacity = 0;
 
-        let isCoveredByNext = false;
-        if (i < segmentCount - 1) {
-          const nextVideo = videoRefs.current[i + 1];
-          const nextFadeIn = clamp(
-            (scaled - (i + 1 - halfOverlap)) / overlap,
+        if (i === nextActiveIdx) {
+          // Active segment: fade in 0 -> 1 over [i - halfOverlap, i + halfOverlap]
+          opacity =
+            i === 0
+              ? 1
+              : clamp((scaled - (i - halfOverlap)) / overlap, 0, 1);
+          if (i > 0 && video && video.readyState < 2) {
+            opacity = 0;
+          }
+        } else if (i === nextActiveIdx - 1) {
+          // Previous segment stays at 1 underneath until active segment is fully faded in and ready
+          const activeVideo = videoRefs.current[nextActiveIdx];
+          const activeFadeIn = clamp(
+            (scaled - (nextActiveIdx - halfOverlap)) / overlap,
             0,
             1
           );
-          const nextReady = !nextVideo || nextVideo.readyState >= 2;
-          isCoveredByNext = nextFadeIn >= 1 && nextReady;
-        }
-
-        let opacity = isCoveredByNext ? 0 : fadeIn;
-
-        if (i > 0 && video && video.readyState < 2) {
-          opacity = 0;
+          const activeReady = activeVideo ? activeVideo.readyState >= 2 : false;
+          opacity = activeFadeIn >= 1 && activeReady ? 0 : 1;
+        } else if (
+          i === nextActiveIdx + 1 &&
+          scaled >= nextActiveIdx + 1 - halfOverlap
+        ) {
+          // Next segment begins fading in during the final halfOverlap of active segment
+          opacity = clamp((scaled - (i - halfOverlap)) / overlap, 0, 1);
+          if (video && video.readyState < 2) {
+            opacity = 0;
+          }
         }
 
         if (video) {
@@ -382,10 +354,11 @@ export default function ScrollVideoSequence({
       passive: true,
     });
 
-    // Wake rAF immediately when a video finishes seeking so consecutive frames never wait an extra tick
+    // Wake rAF immediately when a video finishes seeking or buffering its first frame
     const videos = videoRefs.current;
     videos.forEach((v) => {
       v?.addEventListener('seeked', scheduleFrame);
+      v?.addEventListener('loadeddata', scheduleFrame);
     });
 
     scheduleFrame();
@@ -395,6 +368,7 @@ export default function ScrollVideoSequence({
       window.removeEventListener('resize', handleScrollOrResize);
       videos.forEach((v) => {
         v?.removeEventListener('seeked', scheduleFrame);
+        v?.removeEventListener('loadeddata', scheduleFrame);
       });
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
@@ -436,44 +410,6 @@ export default function ScrollVideoSequence({
       className="relative h-[2100vh] w-full select-none"
       style={{ backgroundColor: 'var(--neu-bg)', color: 'var(--neu-text)' }}
     >
-      {/* Minimalist Neumorphic Loading Overlay */}
-      <div
-        aria-hidden={isReady}
-        className={`fixed inset-0 z-50 flex flex-col items-center justify-center transition-opacity duration-300 ${
-          isReady ? 'pointer-events-none opacity-0' : 'opacity-100'
-        }`}
-        style={{ backgroundColor: 'var(--neu-bg)' }}
-      >
-        <div className="neu-card flex w-80 flex-col items-center gap-5 rounded-3xl p-8">
-          <div className="flex items-center gap-2.5">
-            <span
-              className="h-2.5 w-2.5 rounded-full"
-              style={{
-                backgroundColor: 'var(--coca-red)',
-                boxShadow: 'var(--coca-red-glow)',
-              }}
-            />
-            <span className="text-sm font-semibold tracking-tight">
-              {brandName}®
-            </span>
-          </div>
-          <div className="neu-inset h-2.5 w-full overflow-hidden rounded-full p-0.5">
-            <div
-              className="h-full rounded-full transition-all duration-300 ease-out"
-              style={{
-                width: `${loadProgress}%`,
-                backgroundColor: 'var(--coca-red)',
-                boxShadow: 'var(--coca-red-glow)',
-              }}
-            />
-          </div>
-          <div className="flex w-full items-center justify-between font-mono text-[11px] uppercase tracking-[0.2em]">
-            <span style={{ color: 'var(--neu-muted)' }}>Chilling Experience</span>
-            <span className="tabular-nums">{loadProgress}%</span>
-          </div>
-        </div>
-      </div>
-
       {/* Tactile Neumorphic Top Navigation Bar */}
       <header className="pointer-events-none fixed inset-x-0 top-4 z-30 mx-auto flex max-w-7xl items-center justify-between px-4 sm:top-6 sm:px-10 lg:px-14">
         {/* Brand Crest Pill */}
@@ -585,6 +521,7 @@ export default function ScrollVideoSequence({
               videoRefs.current[idx] = el;
             }}
             src={segment.src}
+            poster={idx === 0 ? '/videos/poster-1.jpg' : undefined}
             muted
             playsInline
             preload={idx === 0 ? 'auto' : 'metadata'}
