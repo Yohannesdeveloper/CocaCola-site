@@ -1,105 +1,129 @@
 import ScrollVideoSequence, {
-  type VideoSegment,
+  type VideoSection,
 } from '@/components/ScrollVideoSequence';
 
-const COCA_COLA_SEGMENTS: VideoSegment[] = [
+const OPTIMIZED_VIDEO_URL = '/videos/coca-cola.mp4';
+const POSTER_IMAGE_URL = '/videos/coca-cola-poster.jpg';
+
+const COCA_COLA_SECTIONS: VideoSection[] = [
   {
-    id: 'coca-cola-01',
-    src: '/videos/1.mp4',
-    eyebrow: '01 — The Contour',
+    id: 'hero',
+    navLabel: 'Hero',
+    eyebrow: '01 — Hero · 00s – 05s',
     title: 'The Icon, Reimagined.',
     subtitle:
-      'Born in 1915. Sculpted in glass so unmistakable you can recognize its silhouette by touch alone—even in the dark.',
-    duration: 3.37,
+      'Born in 1915. Sculpted in glass so unmistakable you can recognize its silhouette by touch alone.',
+    startTime: 0,
+    endTime: 5,
     align: 'left',
     metrics: [
       { label: 'Silhouette', value: '1915 Heritage' },
-      { label: 'Vessel', value: 'Fluted Glass' },
+      { label: 'Window', value: '00s – 05s' },
     ],
   },
   {
-    id: 'coca-cola-02',
-    src: '/videos/2.mp4',
-    eyebrow: '02 — Chilled Perfection',
+    id: 'about',
+    navLabel: 'About',
+    eyebrow: '02 — About · 05s – 10s',
     title: '38°F. Pure Alchemy.',
     subtitle:
       'Micro-condensation beads along every curve, locking in crisp carbonation until the very first unmistakable pop.',
-    duration: 3.47,
+    startTime: 5,
+    endTime: 10,
     align: 'right',
     metrics: [
       { label: 'Serve Temp', value: '38°F / 3.3°C' },
-      { label: 'Carbonation', value: '3.8 Vol CO₂' },
+      { label: 'Window', value: '05s – 10s' },
     ],
   },
   {
-    id: 'coca-cola-03',
-    src: '/videos/3.mp4',
-    eyebrow: '03 — Effervescence',
+    id: 'services',
+    navLabel: 'Services',
+    eyebrow: '03 — Services · 10s – 15s',
     title: 'Sparkling Craft.',
     subtitle:
       'Millions of pinpoint bubbles rise in synchronized brilliance, lifting rich caramel notes and bright citrus spice.',
-    duration: 3.9,
+    startTime: 10,
+    endTime: 15,
     align: 'left',
     metrics: [
       { label: 'Texture', value: 'Micro-Sparkle' },
-      { label: 'Notes', value: 'Caramel & Citrus' },
+      { label: 'Window', value: '10s – 15s' },
     ],
   },
   {
-    id: 'coca-cola-04',
-    src: '/videos/4.mp4',
-    eyebrow: '04 — The Secret Formula',
+    id: 'craft',
+    navLabel: 'Craft',
+    eyebrow: '04 — Craft · 15s – 20s',
     title: '138 Years in the Making.',
     subtitle:
       'A timeless symphony of botanicals, kola nut, and warm vanilla—unchanged in soul, perfected in every pour.',
-    duration: 8.5,
-    align: 'center',
-    metrics: [
-      { label: 'Origin', value: 'Atlanta, 1886' },
-      { label: 'Craft', value: 'Signature Blend' },
-    ],
-  },
-  {
-    id: 'coca-cola-05',
-    src: '/videos/5.mp4',
-    eyebrow: '05 — Kinetic Pour',
-    title: 'Taste the Uplift.',
-    subtitle:
-      'Deep amber meets crystalline ice in a slow-motion cascade engineered for pure, electric refreshment.',
-    duration: 9.8,
-    align: 'left',
-    metrics: [
-      { label: 'Clarity', value: 'Crystal Ice' },
-      { label: 'Aroma', value: 'Spiced Vanilla' },
-    ],
-  },
-  {
-    id: 'coca-cola-06',
-    src: '/videos/6.mp4',
-    eyebrow: '06 — Zero Boundaries',
-    title: 'Real Magic. Zero Sugar.',
-    subtitle:
-      'All the unmistakable bite and velvety mouthfeel of the original—crafted with zero sugar and zero compromise.',
-    duration: 6.67,
+    startTime: 15,
+    endTime: 20,
     align: 'right',
     metrics: [
-      { label: 'Calories', value: '0 kcal' },
-      { label: 'Taste', value: '100% Classic' },
+      { label: 'Origin', value: 'Atlanta, 1886' },
+      { label: 'Window', value: '15s – 20s' },
     ],
   },
   {
-    id: 'coca-cola-07',
-    src: '/videos/7.mp4',
-    eyebrow: '07 — Forever Refreshing',
+    id: 'effervescence',
+    navLabel: 'Fizz',
+    eyebrow: '05 — Effervescence · 20s – 25s',
+    title: 'Kinetic Effervescence.',
+    subtitle:
+      'Crisp carbonation calibrated at 3.8 volumes—delivering that unmistakable, electric lift on every sip.',
+    startTime: 20,
+    endTime: 25,
+    align: 'left',
+    metrics: [
+      { label: 'Carbonation', value: '3.8 Vol CO₂' },
+      { label: 'Window', value: '20s – 25s' },
+    ],
+  },
+  {
+    id: 'experience',
+    navLabel: 'Pour',
+    eyebrow: '06 — Experience · 25s – 30s',
+    title: 'Taste the Uplift.',
+    subtitle:
+      'Deep amber meets crystalline ice in a slow-motion cascade engineered for pure refreshment.',
+    startTime: 25,
+    endTime: 30,
+    align: 'right',
+    metrics: [
+      { label: 'Clarity', value: 'Crystal Ice' },
+      { label: 'Window', value: '25s – 30s' },
+    ],
+  },
+  {
+    id: 'heritage',
+    navLabel: 'Zero',
+    eyebrow: '07 — Zero Sugar · 30s – 35s',
+    title: 'Real Magic. Zero Compromise.',
+    subtitle:
+      'All the bold, velvety bite of the original recipe—crafted for modern refreshment without a single calorie.',
+    startTime: 30,
+    endTime: 35,
+    align: 'left',
+    metrics: [
+      { label: 'Calories', value: '0 kcal' },
+      { label: 'Window', value: '30s – 35s' },
+    ],
+  },
+  {
+    id: 'finale',
+    navLabel: 'Finale',
+    eyebrow: '08 — Finale · 35s – 40s',
     title: 'Open Happiness.',
     subtitle:
       'More than a beverage—a global ritual of connection, celebration, and timeless industrial design.',
-    duration: 3.27,
+    startTime: 35,
+    endTime: 40,
     align: 'left',
-    hideOverlay: true,
     metrics: [
       { label: 'Reach', value: '200+ Countries' },
-      { label: 'Edition', value: 'Signature Series' },
+      { label: 'Window', value: '35s – 40s' },
     ],
   },
 ];
@@ -108,7 +132,9 @@ export default function HomePage() {
   return (
     <main className="min-h-screen">
       <ScrollVideoSequence
-        segments={COCA_COLA_SEGMENTS}
+        videoSrc={OPTIMIZED_VIDEO_URL}
+        posterSrc={POSTER_IMAGE_URL}
+        sections={COCA_COLA_SECTIONS}
         brandName="Coca-Cola"
         brandTagline="Signature Series"
       />
