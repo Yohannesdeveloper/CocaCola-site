@@ -44,12 +44,15 @@ export interface ScrollVideoSequenceProps {
 interface NetworkInformationLike {
   saveData?: boolean;
   effectiveType?: string;
-  downlink?: number;
 }
 
 type NavigatorWithCapabilities = Navigator & {
   connection?: NetworkInformationLike;
   deviceMemory?: number;
+};
+
+type WindowWithBootstrap = Window & {
+  __scrollVideoGsapReady?: boolean;
 };
 
 type ThemeMode = 'dark' | 'light';
@@ -119,6 +122,41 @@ export default function ScrollVideoSequence({
   const highSrc = videoSources?.high ?? videoSrc;
   const lowSrc = videoSources?.low ?? videoSrc;
 
+  // Tiny inline bootstrap script: selects the adaptive CDN MP4 and starts streaming + scrubbing
+  // immediately during HTML parse, BEFORE large React/GSAP JS bundles finish downloading on slow CDNs.
+  const bootstrapScript = `(function(){
+    var v=document.getElementById('hero-scroll-video');
+    if(!v)return;
+    var n=navigator,c=n.connection;
+    var low=${JSON.stringify(lowSrc)},high=${JSON.stringify(highSrc)};
+    var useLow=Boolean(c&&c.saveData)||(c&&(c.effectiveType==='slow-2g'||c.effectiveType==='2g'||c.effectiveType==='3g'))||window.innerWidth<768||(typeof n.deviceMemory==='number'&&n.deviceMemory<=2)||(typeof n.hardwareConcurrency==='number'&&n.hardwareConcurrency<=2);
+    var src=useLow?low:high;
+    if(!v.getAttribute('src')){v.src=src;v.preload='auto';v.load();}
+    var lastT=0;
+    function sync(){
+      if(window.__scrollVideoGsapReady)return;
+      if(v.readyState>=1&&!v.seeking&&Math.abs(v.currentTime-lastT)>0.02){v.currentTime=lastT;}
+      if(!v.paused)v.pause();
+    }
+    function onScroll(){
+      if(window.__scrollVideoGsapReady)return;
+      var w=document.getElementById('hero-scroll-sections');
+      if(!w)return;
+      var max=Math.max(1,w.offsetHeight-window.innerHeight);
+      var p=Math.min(1,Math.max(0,-w.getBoundingClientRect().top/max));
+      var dur=v.duration||40;
+      lastT=Math.min(Math.max(p*Math.max(0,dur-0.05),0),Math.max(0,dur-0.05));
+      var tc=document.getElementById('hero-video-timecode');
+      if(tc)tc.textContent=lastT.toFixed(1).padStart(4,'0')+'s / '+dur.toFixed(1).padStart(4,'0')+'s';
+      var pb=document.getElementById('hero-video-progress');
+      if(pb)pb.style.transform='scaleY('+p+')';
+      sync();
+    }
+    window.addEventListener('scroll',onScroll,{passive:true});
+    v.addEventListener('seeked',sync);
+    v.addEventListener('loadedmetadata',onScroll);
+  })();`;
+
   useEffect(() => {
     sectionsRef.current = sections;
   }, [sections]);
@@ -140,14 +178,14 @@ export default function ScrollVideoSequence({
   };
 
   // Single-request native HTML5 video loader + adaptive quality + GSAP ScrollTrigger scrub.
-  // Eliminates duplicate fetch()/Blob downloads, preserves hardware decoder state,
-  // and keeps per-frame work strictly minimal.
+  // Hands off cleanly from the inline HTML bootstrap script so video streaming begins at t=0ms.
   useEffect(() => {
     const video = videoRef.current;
     const root = rootRef.current;
     const wrapper = sectionsWrapperRef.current;
     if (!video || !root || !wrapper || sectionCount === 0) return;
 
+    (window as WindowWithBootstrap).__scrollVideoGsapReady = true;
     ScrollTrigger.config({ ignoreMobileResize: true });
 
     const adaptiveSources =
@@ -186,30 +224,34 @@ export default function ScrollVideoSequence({
       }
     };
 
-    const assignSourceOnce = (src: string) => {
-      // Guard against React Strict Mode double-mount aborting the active HTTP range request
-      if (video.getAttribute('src') === src) return;
+    const assignSourceOnce = (src: string, force = false) => {
+      // Never restart or duplicate the stream if the inline bootstrap script already assigned a source
+      const existing = video.getAttribute('src');
+      if (!force && existing) return;
+      if (existing === src) return;
       video.src = src;
       video.preload = 'auto';
       video.load();
     };
 
-    // Preload intelligently before entering the viewport (triggers immediately if above the fold)
+    // Fallback assignment if inline bootstrap didn't run (e.g. client-side navigation)
     let observer: IntersectionObserver | null = null;
-    if ('IntersectionObserver' in window) {
-      observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) {
-            assignSourceOnce(chosenSrc);
-            observer?.disconnect();
-            observer = null;
-          }
-        },
-        { rootMargin: '400px 0px' }
-      );
-      observer.observe(root);
-    } else {
-      assignSourceOnce(chosenSrc);
+    if (!video.getAttribute('src')) {
+      if ('IntersectionObserver' in window) {
+        observer = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((entry) => entry.isIntersecting)) {
+              assignSourceOnce(chosenSrc);
+              observer?.disconnect();
+              observer = null;
+            }
+          },
+          { rootMargin: '400px 0px' }
+        );
+        observer.observe(root);
+      } else {
+        assignSourceOnce(chosenSrc);
+      }
     }
 
     // One-time muted decoder unlock on first user interaction after metadata loads
@@ -259,7 +301,7 @@ export default function ScrollVideoSequence({
     const handleError = () => {
       if (!fallbackUsedRef.current && alternateSrc !== video.getAttribute('src')) {
         fallbackUsedRef.current = true;
-        assignSourceOnce(alternateSrc);
+        assignSourceOnce(alternateSrc, true);
       } else {
         setStatusLabel('Scroll to scrub');
       }
@@ -383,8 +425,7 @@ export default function ScrollVideoSequence({
       video.removeEventListener('canplaythrough', handleCanPlayThrough);
       video.removeEventListener('seeked', syncVideoTime);
       video.removeEventListener('error', handleError);
-      window.removeEventListener('touchstart', unlockDecoder);
-      window.removeEventListener('pointerdown', unlockDecoder);
+      removeUnlockListeners();
     };
   }, [highSrc, lowSrc, sectionCount]);
 
@@ -407,13 +448,15 @@ export default function ScrollVideoSequence({
       {/* Fixed Full-Viewport Adaptive HTML5 Video Stage */}
       <div className="pointer-events-none fixed inset-0 z-0 h-[100dvh] w-full overflow-hidden bg-black">
         <video
+          id="hero-scroll-video"
           ref={videoRef}
           poster={posterSrc}
           muted
           playsInline
           disablePictureInPicture
           disableRemotePlayback
-          preload="none"
+          preload="auto"
+          suppressHydrationWarning
           className="h-full w-full transform-gpu object-contain sm:object-cover"
         />
         <div
@@ -421,6 +464,9 @@ export default function ScrollVideoSequence({
           className="neu-vignette pointer-events-none absolute inset-0"
         />
       </div>
+
+      {/* Zero-wait inline bootstrap so video loads & scrubs before React/GSAP chunks arrive */}
+      <script dangerouslySetInnerHTML={{ __html: bootstrapScript }} />
 
       {/* Tactile Neumorphic Top Navigation Bar */}
       <header className="pointer-events-none fixed inset-x-0 top-4 z-30 mx-auto flex max-w-7xl items-center justify-between px-4 sm:top-6 sm:px-10 lg:px-14">
@@ -553,6 +599,7 @@ export default function ScrollVideoSequence({
             className="neu-inset absolute bottom-1 right-0 top-1 w-[3px] overflow-hidden rounded-full"
           >
             <div
+              id="hero-video-progress"
               ref={progressBarRef}
               className="h-full w-full origin-top rounded-full will-change-transform"
               style={{
@@ -618,6 +665,7 @@ export default function ScrollVideoSequence({
             }}
           />
           <span
+            id="hero-video-timecode"
             ref={timecodeRef}
             className="font-mono text-[10px] tabular-nums tracking-[0.14em]"
             style={{ color: 'var(--neu-muted)' }}
@@ -645,7 +693,7 @@ export default function ScrollVideoSequence({
       </div>
 
       {/* 8 Equal Scroll Sections (5s each = ~40s total) */}
-      <div ref={sectionsWrapperRef} className="relative z-20">
+      <div id="hero-scroll-sections" ref={sectionsWrapperRef} className="relative z-20">
         {sections.map((section, idx) => {
           const align = section.align ?? 'left';
           const alignmentClasses =
