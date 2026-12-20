@@ -25,21 +25,66 @@ export interface VideoSection {
   metrics?: VideoCalloutMetric[];
 }
 
+export interface AdaptiveVideoSources {
+  /** Desktop / fast-network rendition (e.g., 720p VBV-capped MP4) */
+  high: string;
+  /** Mobile / low-end / slow-network rendition (e.g., 480p VBV-capped MP4) */
+  low: string;
+}
+
 export interface ScrollVideoSequenceProps {
   videoSrc: string;
+  videoSources?: AdaptiveVideoSources;
   posterSrc?: string;
   sections: VideoSection[];
   brandName?: string;
   brandTagline?: string;
 }
 
+interface NetworkInformationLike {
+  saveData?: boolean;
+  effectiveType?: string;
+  downlink?: number;
+}
+
+type NavigatorWithCapabilities = Navigator & {
+  connection?: NetworkInformationLike;
+  deviceMemory?: number;
+};
+
 type ThemeMode = 'dark' | 'light';
 
 // ~half a frame at 24fps: avoids redundant seeks while staying frame-accurate
 const TIME_EPSILON = 0.02;
 
+function selectAdaptiveSource(
+  fallbackSrc: string,
+  sources?: AdaptiveVideoSources
+): string {
+  if (!sources) return fallbackSrc;
+  if (typeof window === 'undefined') return sources.high;
+
+  const nav = navigator as NavigatorWithCapabilities;
+  const conn = nav.connection;
+
+  const saveData = Boolean(conn?.saveData);
+  const slowNet =
+    conn?.effectiveType === 'slow-2g' ||
+    conn?.effectiveType === '2g' ||
+    conn?.effectiveType === '3g';
+  const smallViewport = window.innerWidth < 768;
+  const lowEndDevice =
+    (typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 2) ||
+    (typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency <= 2);
+
+  return saveData || slowNet || smallViewport || lowEndDevice
+    ? sources.low
+    : sources.high;
+}
+
 export default function ScrollVideoSequence({
   videoSrc,
+  videoSources,
   posterSrc,
   sections,
   brandName = 'Coca-Cola',
@@ -48,19 +93,21 @@ export default function ScrollVideoSequence({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const sectionsWrapperRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sectionRefs = useRef<(HTMLElement | null)[]>([]);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const timecodeRef = useRef<HTMLSpanElement | null>(null);
   const bufferLabelRef = useRef<HTMLSpanElement | null>(null);
 
+  const sectionsRef = useRef<VideoSection[]>(sections);
   const targetTimeRef = useRef<number>(0);
   const durationRef = useRef<number>(
     sections[sections.length - 1]?.endTime ?? 40
   );
-  const isSwappingRef = useRef<boolean>(false);
+  const lastTimecodeRef = useRef<string>('');
+  const lastProgressRef = useRef<number>(-1);
   const unlockedRef = useRef<boolean>(false);
+  const fallbackUsedRef = useRef<boolean>(false);
 
   const [activeSection, setActiveSection] = useState<number>(0);
   const [videoDuration, setVideoDuration] = useState<number>(
@@ -69,6 +116,12 @@ export default function ScrollVideoSequence({
   const [theme, setTheme] = useState<ThemeMode>('dark');
 
   const sectionCount = sections.length;
+  const highSrc = videoSources?.high ?? videoSrc;
+  const lowSrc = videoSources?.low ?? videoSrc;
+
+  useEffect(() => {
+    sectionsRef.current = sections;
+  }, [sections]);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -86,20 +139,40 @@ export default function ScrollVideoSequence({
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  // GSAP ScrollTrigger scrub controller + background RAM Blob caching (zero blink swap)
+  // Single-request native HTML5 video loader + adaptive quality + GSAP ScrollTrigger scrub.
+  // Eliminates duplicate fetch()/Blob downloads, preserves hardware decoder state,
+  // and keeps per-frame work strictly minimal.
   useEffect(() => {
     const video = videoRef.current;
-    const canvas = snapshotCanvasRef.current;
     const root = rootRef.current;
     const wrapper = sectionsWrapperRef.current;
     if (!video || !root || !wrapper || sectionCount === 0) return;
 
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    const controller = new AbortController();
+    ScrollTrigger.config({ ignoreMobileResize: true });
+
+    const adaptiveSources =
+      highSrc !== lowSrc ? { high: highSrc, low: lowSrc } : undefined;
+    const chosenSrc = selectAdaptiveSource(highSrc, adaptiveSources);
+    const alternateSrc = chosenSrc === highSrc ? lowSrc : highSrc;
+
+    const setStatusLabel = (text: string) => {
+      if (bufferLabelRef.current && bufferLabelRef.current.textContent !== text) {
+        bufferLabelRef.current.textContent = text;
+      }
+    };
+
+    const updateBufferedStatus = () => {
+      const dur = durationRef.current || video.duration || 0;
+      if (dur <= 0 || video.buffered.length === 0) return;
+      let totalBuffered = 0;
+      for (let i = 0; i < video.buffered.length; i++) {
+        totalBuffered += video.buffered.end(i) - video.buffered.start(i);
+      }
+      const pct = Math.min(100, Math.round((totalBuffered / dur) * 100));
+      setStatusLabel(pct >= 96 ? 'Scroll to scrub' : `Buffering ${pct}%`);
+    };
 
     const syncVideoTime = () => {
-      if (isSwappingRef.current) return;
       const target = targetTimeRef.current;
       if (
         video.readyState >= 1 &&
@@ -113,41 +186,52 @@ export default function ScrollVideoSequence({
       }
     };
 
-    const drawSnapshot = () => {
-      if (!canvas || video.readyState < 2 || video.videoWidth === 0) return false;
-      if (
-        canvas.width !== video.videoWidth ||
-        canvas.height !== video.videoHeight
-      ) {
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-      }
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return false;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      canvas.style.opacity = '1';
-      return true;
+    const assignSourceOnce = (src: string) => {
+      // Guard against React Strict Mode double-mount aborting the active HTTP range request
+      if (video.getAttribute('src') === src) return;
+      video.src = src;
+      video.preload = 'auto';
+      video.load();
     };
 
-    const hideSnapshot = () => {
-      if (canvas) {
-        canvas.style.opacity = '0';
-      }
+    // Preload intelligently before entering the viewport (triggers immediately if above the fold)
+    let observer: IntersectionObserver | null = null;
+    if ('IntersectionObserver' in window) {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            assignSourceOnce(chosenSrc);
+            observer?.disconnect();
+            observer = null;
+          }
+        },
+        { rootMargin: '400px 0px' }
+      );
+      observer.observe(root);
+    } else {
+      assignSourceOnce(chosenSrc);
+    }
+
+    // One-time muted decoder unlock on first user interaction after metadata loads
+    // (don't use { once: true } so an early tap before metadata arrives still unlocks later)
+    const removeUnlockListeners = () => {
+      window.removeEventListener('touchstart', unlockDecoder);
+      window.removeEventListener('pointerdown', unlockDecoder);
     };
 
-    // Unlock hardware video decoding on iOS Safari / mobile Chrome (muted play -> pause)
     const unlockDecoder = () => {
-      if (unlockedRef.current || isSwappingRef.current) return;
+      if (unlockedRef.current || video.readyState < 1) return;
       const playPromise = video.play();
       if (playPromise !== undefined) {
         playPromise
           .then(() => {
             unlockedRef.current = true;
+            removeUnlockListeners();
             video.pause();
             syncVideoTime();
           })
           .catch(() => {
-            // Autoplay blocked until first user interaction; retry on pointerdown/touchstart
+            // Will retry on next user gesture if still restricted
           });
       }
     };
@@ -159,18 +243,26 @@ export default function ScrollVideoSequence({
         video.pause();
         syncVideoTime();
       }
+      updateBufferedStatus();
     };
 
     const handleLoadedData = () => {
       video.pause();
       syncVideoTime();
-      if (!isSwappingRef.current) {
-        hideSnapshot();
-      }
+      updateBufferedStatus();
     };
 
-    const handleSeeked = () => {
-      syncVideoTime();
+    const handleCanPlayThrough = () => {
+      setStatusLabel('Scroll to scrub');
+    };
+
+    const handleError = () => {
+      if (!fallbackUsedRef.current && alternateSrc !== video.getAttribute('src')) {
+        fallbackUsedRef.current = true;
+        assignSourceOnce(alternateSrc);
+      } else {
+        setStatusLabel('Scroll to scrub');
+      }
     };
 
     if (video.readyState >= 1) {
@@ -182,135 +274,45 @@ export default function ScrollVideoSequence({
 
     video.addEventListener('loadedmetadata', handleLoadedMetadata);
     video.addEventListener('loadeddata', handleLoadedData);
-    video.addEventListener('seeked', handleSeeked);
-    window.addEventListener('touchstart', unlockDecoder, {
-      once: true,
-      passive: true,
-    });
-    window.addEventListener('pointerdown', unlockDecoder, {
-      once: true,
-      passive: true,
-    });
-
-    unlockDecoder();
-
-    // Background RAM cache: fetches the single short-GOP MP4 once into a Blob URL so
-    // forward & backward scrubbing runs in pure RAM (<1ms) on Vercel and mobile.
-    const cacheVideoInRam = async () => {
-      try {
-        const res = await fetch(videoSrc, {
-          signal: controller.signal,
-          cache: 'force-cache',
-        });
-        if (!res.ok || cancelled) return;
-
-        const totalBytes = Number(res.headers.get('content-length') || 0);
-        let blob: Blob;
-
-        if (res.body && totalBytes > 0) {
-          const reader = res.body.getReader();
-          const chunks: Uint8Array[] = [];
-          let received = 0;
-
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (cancelled) {
-              reader.cancel().catch(() => {});
-              return;
-            }
-            chunks.push(value);
-            received += value.byteLength;
-            if (bufferLabelRef.current) {
-              const pct = Math.min(99, Math.round((received / totalBytes) * 100));
-              bufferLabelRef.current.textContent = `Optimizing ${pct}%`;
-            }
-          }
-          blob = new Blob(chunks as BlobPart[], { type: 'video/mp4' });
-        } else {
-          blob = await res.blob();
-        }
-
-        if (cancelled) return;
-
-        objectUrl = URL.createObjectURL(blob);
-        const savedTime = targetTimeRef.current || video.currentTime || 0;
-
-        // Hold exact current frame on canvas during the one-time source swap (zero black blink)
-        isSwappingRef.current = true;
-        drawSnapshot();
-
-        const onBlobMeta = () => {
-          if (cancelled) return;
-          if (Number.isFinite(video.duration) && video.duration > 0) {
-            durationRef.current = video.duration;
-            setVideoDuration(video.duration);
-          }
-          const maxTime = Math.max(0, (durationRef.current || 40) - 0.05);
-          const restoreTarget = Math.min(Math.max(savedTime, 0), maxTime);
-          targetTimeRef.current = restoreTarget;
-
-          const finishSwap = () => {
-            isSwappingRef.current = false;
-            video.pause();
-            hideSnapshot();
-            if (bufferLabelRef.current) {
-              bufferLabelRef.current.textContent = 'Scroll to scrub';
-            }
-            syncVideoTime();
-          };
-
-          if (Math.abs(video.currentTime - restoreTarget) <= TIME_EPSILON) {
-            finishSwap();
-          } else {
-            video.addEventListener('seeked', finishSwap, { once: true });
-            video.currentTime = restoreTarget;
-          }
-        };
-
-        video.addEventListener('loadedmetadata', onBlobMeta, { once: true });
-        video.src = objectUrl;
-        video.load();
-      } catch {
-        if (bufferLabelRef.current) {
-          bufferLabelRef.current.textContent = 'Scroll to scrub';
-        }
-      }
-    };
-
-    const prefetchTimer = window.setTimeout(() => {
-      void cacheVideoInRam();
-    }, 100);
+    video.addEventListener('progress', updateBufferedStatus);
+    video.addEventListener('canplaythrough', handleCanPlayThrough);
+    video.addEventListener('seeked', syncVideoTime);
+    video.addEventListener('error', handleError);
+    window.addEventListener('touchstart', unlockDecoder, { passive: true });
+    window.addEventListener('pointerdown', unlockDecoder, { passive: true });
 
     const scrubProxy = { progress: 0 };
 
     const ctx = gsap.context(() => {
       // Master GSAP ScrollTrigger scrubbing smoothly across all 8 sections (0 -> duration).
-      // Scroll down = forward, scroll up = backward, stop scrolling = stop immediately.
+      // Scroll down = forward, scroll up = backward, stop scrolling = pause immediately.
       gsap.to(scrubProxy, {
         progress: 1,
         ease: 'none',
         onUpdate: () => {
+          const p = scrubProxy.progress;
+          if (Math.abs(p - lastProgressRef.current) < 0.0004) return;
+          lastProgressRef.current = p;
+
           const dur = durationRef.current || 40;
           const maxTime = Math.max(0, dur - 0.05);
-          const targetTime = Math.min(
-            Math.max(scrubProxy.progress * maxTime, 0),
-            maxTime
-          );
+          const targetTime = Math.min(Math.max(p * maxTime, 0), maxTime);
           targetTimeRef.current = targetTime;
 
           if (timecodeRef.current) {
-            const curStr = targetTime.toFixed(1).padStart(4, '0');
-            const durStr = dur.toFixed(1).padStart(4, '0');
-            timecodeRef.current.textContent = `${curStr}s / ${durStr}s`;
+            const label = `${targetTime.toFixed(1).padStart(4, '0')}s / ${dur.toFixed(1).padStart(4, '0')}s`;
+            if (label !== lastTimecodeRef.current) {
+              lastTimecodeRef.current = label;
+              timecodeRef.current.textContent = label;
+            }
           }
 
           if (progressBarRef.current) {
-            progressBarRef.current.style.transform = `scaleY(${scrubProxy.progress})`;
+            progressBarRef.current.style.transform = `scaleY(${p})`;
           }
 
           const idx = Math.min(
-            Math.floor(scrubProxy.progress * sectionCount),
+            Math.floor(p * sectionCount),
             sectionCount - 1
           );
           setActiveSection((prev) => (prev === idx ? prev : idx));
@@ -321,12 +323,13 @@ export default function ScrollVideoSequence({
           trigger: wrapper,
           start: 'top top',
           end: 'bottom bottom',
-          scrub: 0.12,
+          scrub: 0.15,
         },
       });
 
-      // Per-section GSAP card reveal / exit synced with scroll
-      sections.forEach((_, idx) => {
+      // Per-section GSAP card reveal / exit using autoAlpha so hidden cards
+      // are set to visibility: hidden (freeing GPU backdrop-filter layers over video).
+      sectionsRef.current.forEach((_, idx) => {
         const sectionEl = sectionRefs.current[idx];
         const cardEl = cardRefs.current[idx];
         if (!sectionEl || !cardEl) return;
@@ -334,10 +337,10 @@ export default function ScrollVideoSequence({
         if (idx === 0) {
           gsap.fromTo(
             cardEl,
-            { y: 0, opacity: 1 },
+            { y: 0, autoAlpha: 1 },
             {
               y: -24,
-              opacity: 0,
+              autoAlpha: 0,
               ease: 'none',
               scrollTrigger: {
                 trigger: sectionEl,
@@ -350,10 +353,10 @@ export default function ScrollVideoSequence({
         } else {
           gsap.fromTo(
             cardEl,
-            { y: 36, opacity: 0, scale: 0.97 },
+            { y: 36, autoAlpha: 0, scale: 0.97 },
             {
               y: 0,
-              opacity: 1,
+              autoAlpha: 1,
               scale: 1,
               duration: 0.65,
               ease: 'power3.out',
@@ -372,21 +375,18 @@ export default function ScrollVideoSequence({
     ScrollTrigger.refresh();
 
     return () => {
-      cancelled = true;
-      isSwappingRef.current = false;
-      window.clearTimeout(prefetchTimer);
-      controller.abort();
+      observer?.disconnect();
       ctx.revert();
       video.removeEventListener('loadedmetadata', handleLoadedMetadata);
       video.removeEventListener('loadeddata', handleLoadedData);
-      video.removeEventListener('seeked', handleSeeked);
+      video.removeEventListener('progress', updateBufferedStatus);
+      video.removeEventListener('canplaythrough', handleCanPlayThrough);
+      video.removeEventListener('seeked', syncVideoTime);
+      video.removeEventListener('error', handleError);
       window.removeEventListener('touchstart', unlockDecoder);
       window.removeEventListener('pointerdown', unlockDecoder);
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
     };
-  }, [sections, sectionCount, videoSrc]);
+  }, [highSrc, lowSrc, sectionCount]);
 
   const scrollToSection = (index: number) => {
     const el = sectionRefs.current[index];
@@ -404,22 +404,17 @@ export default function ScrollVideoSequence({
       className="relative w-full select-none"
       style={{ color: 'var(--neu-text)' }}
     >
-      {/* Fixed Full-Viewport Optimized Video Stage */}
+      {/* Fixed Full-Viewport Adaptive HTML5 Video Stage */}
       <div className="pointer-events-none fixed inset-0 z-0 h-[100dvh] w-full overflow-hidden bg-black">
         <video
           ref={videoRef}
-          src={videoSrc}
           poster={posterSrc}
           muted
           playsInline
-          preload="auto"
+          disablePictureInPicture
+          disableRemotePlayback
+          preload="none"
           className="h-full w-full transform-gpu object-contain sm:object-cover"
-        />
-        {/* Snapshot canvas masks the single RAM Blob swap so zero black flash appears */}
-        <canvas
-          ref={snapshotCanvasRef}
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 h-full w-full object-contain opacity-0 transition-opacity duration-150 sm:object-cover"
         />
         <div
           aria-hidden="true"
@@ -640,8 +635,11 @@ export default function ScrollVideoSequence({
             Scroll to scrub
           </span>
           <span
-            className="inline-block h-2 w-2 animate-bounce rounded-full"
-            style={{ backgroundColor: 'var(--coca-red)' }}
+            className="inline-block h-2 w-2 rounded-full"
+            style={{
+              backgroundColor: 'var(--coca-red)',
+              boxShadow: 'var(--coca-red-glow)',
+            }}
           />
         </div>
       </div>

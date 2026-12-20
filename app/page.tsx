@@ -2,8 +2,11 @@ import ScrollVideoSequence, {
   type VideoSection,
 } from '@/components/ScrollVideoSequence';
 
-const OPTIMIZED_VIDEO_URL = '/videos/coca-cola.mp4';
-const POSTER_IMAGE_URL = '/videos/coca-cola-poster.jpg';
+const VIDEO_SOURCES = {
+  high: '/videos/coca-cola-720p-v2.mp4',
+  low: '/videos/coca-cola-480p-v2.mp4',
+};
+const POSTER_IMAGE_URL = '/videos/coca-cola-poster-v2.webp';
 
 const COCA_COLA_SECTIONS: VideoSection[] = [
   {
@@ -132,7 +135,8 @@ export default function HomePage() {
   return (
     <main className="min-h-screen">
       <ScrollVideoSequence
-        videoSrc={OPTIMIZED_VIDEO_URL}
+        videoSrc={VIDEO_SOURCES.high}
+        videoSources={VIDEO_SOURCES}
         posterSrc={POSTER_IMAGE_URL}
         sections={COCA_COLA_SECTIONS}
         brandName="Coca-Cola"

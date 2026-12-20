@@ -14,6 +14,15 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="dark antialiased">
+      <head>
+        <link
+          rel="preload"
+          as="image"
+          href="/videos/coca-cola-poster-v2.webp"
+          type="image/webp"
+          fetchPriority="high"
+        />
+      </head>
       <body className="min-h-screen font-sans selection:bg-[#f40009] selection:text-white">
         {children}
       </body>
