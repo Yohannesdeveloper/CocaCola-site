@@ -15,10 +15,12 @@ export default function RootLayout({
   return (
     <html lang="en" className="dark antialiased">
       <head>
+        <link rel="preconnect" href="https://res.cloudinary.com" />
+        <link rel="dns-prefetch" href="https://res.cloudinary.com" />
         <link
           rel="preload"
           as="image"
-          href="/videos/coca-cola-poster-v2.webp"
+          href="https://res.cloudinary.com/icmaprsp/image/upload/v1797769424/coca-cola-poster-v2.webp"
           type="image/webp"
           fetchPriority="high"
         />
