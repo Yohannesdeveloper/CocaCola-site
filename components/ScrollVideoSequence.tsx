@@ -1,6 +1,9 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import TextType from './TextType';
+import LoadingScreen from './LoadingScreen';
+
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 
@@ -23,6 +26,7 @@ export interface VideoSection {
   endTime: number;
   align?: 'left' | 'center' | 'right';
   metrics?: VideoCalloutMetric[];
+  hideOverlay?: boolean;
 }
 
 export interface AdaptiveVideoSources {
@@ -55,10 +59,8 @@ type WindowWithBootstrap = Window & {
   __scrollVideoGsapReady?: boolean;
 };
 
-type ThemeMode = 'dark' | 'light';
-
-// ~half a frame at 24fps: avoids redundant seeks while staying frame-accurate
-const TIME_EPSILON = 0.02;
+// ~1 frame at 24fps: avoids spamming seeks while keeping scrub smooth and responsive
+const TIME_EPSILON = 0.04;
 
 function selectAdaptiveSource(
   fallbackSrc: string,
@@ -85,105 +87,97 @@ function selectAdaptiveSource(
     : sources.high;
 }
 
+function renderTwoToneHeading(title: string) {
+  if (title.includes('\n')) {
+    const lines = title.split('\n').map((line) => line.trim()).filter(Boolean);
+    const splitLine = Math.ceil(lines.length / 2);
+    return lines.map((line, i) => (
+      <React.Fragment key={i}>
+        {i > 0 && <br />}
+        <span className={i >= splitLine ? 'text-[#ff1f29]' : 'text-white'}>
+          {line}
+        </span>
+      </React.Fragment>
+    ));
+  }
+  const words = title.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= 1) {
+    return <span className="text-white">{title}</span>;
+  }
+  const splitAt = Math.ceil(words.length / 2);
+  const firstHalf = words.slice(0, splitAt).join(' ');
+  const secondHalf = words.slice(splitAt).join(' ');
+  return (
+    <>
+      <span className="text-white">{firstHalf} </span>
+      <span className="text-[#ff1f29]">{secondHalf}</span>
+    </>
+  );
+}
+
 export default function ScrollVideoSequence({
   videoSrc,
   videoSources,
   posterSrc,
   sections,
-  brandName = 'Coca-Cola',
-  brandTagline = 'Signature Series',
 }: ScrollVideoSequenceProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const sectionsWrapperRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const sectionRefs = useRef<(HTMLElement | null)[]>([]);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const progressBarRef = useRef<HTMLDivElement | null>(null);
-  const timecodeRef = useRef<HTMLSpanElement | null>(null);
-  const bufferLabelRef = useRef<HTMLSpanElement | null>(null);
 
   const sectionsRef = useRef<VideoSection[]>(sections);
   const targetTimeRef = useRef<number>(0);
   const durationRef = useRef<number>(
     sections[sections.length - 1]?.endTime ?? 40
   );
-  const lastTimecodeRef = useRef<string>('');
   const lastProgressRef = useRef<number>(-1);
   const unlockedRef = useRef<boolean>(false);
   const fallbackUsedRef = useRef<boolean>(false);
 
-  const [activeSection, setActiveSection] = useState<number>(0);
-  const [videoDuration, setVideoDuration] = useState<number>(
-    sections[sections.length - 1]?.endTime ?? 40
-  );
-  const [theme, setTheme] = useState<ThemeMode>('dark');
+  const [loadProgress, setLoadProgress] = useState<number>(0);
+  const [isLoaded, setIsLoaded] = useState<boolean>(false);
+  const [showLoader, setShowLoader] = useState<boolean>(true);
 
   const sectionCount = sections.length;
   const highSrc = videoSources?.high ?? videoSrc;
   const lowSrc = videoSources?.low ?? videoSrc;
 
-  // Tiny inline bootstrap script: selects the adaptive CDN MP4 and starts streaming + scrubbing
-  // immediately during HTML parse, BEFORE large React/GSAP JS bundles finish downloading on slow CDNs.
-  const bootstrapScript = `(function(){
-    var v=document.getElementById('hero-scroll-video');
-    if(!v)return;
-    var n=navigator,c=n.connection;
-    var low=${JSON.stringify(lowSrc)},high=${JSON.stringify(highSrc)};
-    var useLow=Boolean(c&&c.saveData)||(c&&(c.effectiveType==='slow-2g'||c.effectiveType==='2g'||c.effectiveType==='3g'))||window.innerWidth<768||(typeof n.deviceMemory==='number'&&n.deviceMemory<=2)||(typeof n.hardwareConcurrency==='number'&&n.hardwareConcurrency<=2);
-    var src=useLow?low:high;
-    if(!v.getAttribute('src')){v.src=src;v.preload='auto';v.load();}
-    var lastT=0;
-    function sync(){
-      if(window.__scrollVideoGsapReady)return;
-      if(v.readyState>=1&&!v.seeking&&Math.abs(v.currentTime-lastT)>0.02){v.currentTime=lastT;}
-      if(!v.paused)v.pause();
-    }
-    function onScroll(){
-      if(window.__scrollVideoGsapReady)return;
-      var w=document.getElementById('hero-scroll-sections');
-      if(!w)return;
-      var max=Math.max(1,w.offsetHeight-window.innerHeight);
-      var p=Math.min(1,Math.max(0,-w.getBoundingClientRect().top/max));
-      var dur=v.duration||40;
-      lastT=Math.min(Math.max(p*Math.max(0,dur-0.05),0),Math.max(0,dur-0.05));
-      var tc=document.getElementById('hero-video-timecode');
-      if(tc)tc.textContent=lastT.toFixed(1).padStart(4,'0')+'s / '+dur.toFixed(1).padStart(4,'0')+'s';
-      var pb=document.getElementById('hero-video-progress');
-      if(pb)pb.style.transform='scaleY('+p+')';
-      sync();
-    }
-    window.addEventListener('scroll',onScroll,{passive:true});
-    v.addEventListener('seeked',sync);
-    v.addEventListener('loadedmetadata',onScroll);
-  })();`;
-
   useEffect(() => {
     sectionsRef.current = sections;
   }, [sections]);
 
-  // Sync theme class on <html>
+  // Lock scroll while the loading screen is active
   useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'light') {
-      root.classList.remove('dark');
-      root.classList.add('light');
+    if (showLoader) {
+      document.body.style.overflow = 'hidden';
     } else {
-      root.classList.remove('light');
-      root.classList.add('dark');
+      document.body.style.overflow = '';
     }
-  }, [theme]);
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [showLoader]);
 
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
+  // Fade out loading screen once video is buffered & first frame is decoded
+  useEffect(() => {
+    if (!isLoaded) return;
+    const t = setTimeout(() => setShowLoader(false), 700);
+    return () => clearTimeout(t);
+  }, [isLoaded]);
 
-  // Single-request native HTML5 video loader + adaptive quality + GSAP ScrollTrigger scrub.
-  // Hands off cleanly from the inline HTML bootstrap script so video streaming begins at t=0ms.
+  // Full-video RAM Blob preloader + adaptive quality + GSAP ScrollTrigger scrub.
+  // Buffers 100% of the video during the loading screen for instant, stall-free scrubbing.
   useEffect(() => {
     const video = videoRef.current;
     const root = rootRef.current;
     const wrapper = sectionsWrapperRef.current;
     if (!video || !root || !wrapper || sectionCount === 0) return;
+
+    let disposed = false;
+    let blobUrl: string | null = null;
+    const abortController = new AbortController();
 
     (window as WindowWithBootstrap).__scrollVideoGsapReady = true;
     ScrollTrigger.config({ ignoreMobileResize: true });
@@ -192,23 +186,6 @@ export default function ScrollVideoSequence({
       highSrc !== lowSrc ? { high: highSrc, low: lowSrc } : undefined;
     const chosenSrc = selectAdaptiveSource(highSrc, adaptiveSources);
     const alternateSrc = chosenSrc === highSrc ? lowSrc : highSrc;
-
-    const setStatusLabel = (text: string) => {
-      if (bufferLabelRef.current && bufferLabelRef.current.textContent !== text) {
-        bufferLabelRef.current.textContent = text;
-      }
-    };
-
-    const updateBufferedStatus = () => {
-      const dur = durationRef.current || video.duration || 0;
-      if (dur <= 0 || video.buffered.length === 0) return;
-      let totalBuffered = 0;
-      for (let i = 0; i < video.buffered.length; i++) {
-        totalBuffered += video.buffered.end(i) - video.buffered.start(i);
-      }
-      const pct = Math.min(100, Math.round((totalBuffered / dur) * 100));
-      setStatusLabel(pct >= 96 ? 'Scroll to scrub' : `Buffering ${pct}%`);
-    };
 
     const syncVideoTime = () => {
       const target = targetTimeRef.current;
@@ -225,7 +202,6 @@ export default function ScrollVideoSequence({
     };
 
     const assignSourceOnce = (src: string, force = false) => {
-      // Never restart or duplicate the stream if the inline bootstrap script already assigned a source
       const existing = video.getAttribute('src');
       if (!force && existing) return;
       if (existing === src) return;
@@ -234,25 +210,65 @@ export default function ScrollVideoSequence({
       video.load();
     };
 
-    // Fallback assignment if inline bootstrap didn't run (e.g. client-side navigation)
-    let observer: IntersectionObserver | null = null;
-    if (!video.getAttribute('src')) {
-      if ('IntersectionObserver' in window) {
-        observer = new IntersectionObserver(
-          (entries) => {
-            if (entries.some((entry) => entry.isIntersecting)) {
-              assignSourceOnce(chosenSrc);
-              observer?.disconnect();
-              observer = null;
+    const markReady = () => {
+      if (disposed) return;
+      setLoadProgress(100);
+      setIsLoaded(true);
+    };
+
+    // Fetch full video into a RAM Blob ASAP so 100% of frames are buffered before entering
+    const preloadFullVideo = async (src: string) => {
+      try {
+        const res = await fetch(src, {
+          mode: 'cors',
+          credentials: 'omit',
+          signal: abortController.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+        const contentLength = Number(res.headers.get('content-length') || 0);
+        if (!res.body) {
+          const blob = await res.blob();
+          if (disposed) return;
+          blobUrl = URL.createObjectURL(blob);
+          assignSourceOnce(blobUrl, true);
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const chunks: Uint8Array<ArrayBuffer>[] = [];
+        let received = 0;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (disposed) return;
+          if (value) {
+            chunks.push(new Uint8Array(value));
+            received += value.byteLength;
+            if (contentLength > 0) {
+              setLoadProgress(Math.min(99, Math.round((received / contentLength) * 100)));
+            } else {
+              setLoadProgress((prev) => Math.min(95, prev + 4));
             }
-          },
-          { rootMargin: '400px 0px' }
-        );
-        observer.observe(root);
-      } else {
-        assignSourceOnce(chosenSrc);
+          }
+        }
+
+        if (disposed) return;
+        const mime = res.headers.get('content-type') || 'video/mp4';
+        const blob = new Blob(chunks, { type: mime });
+        blobUrl = URL.createObjectURL(blob);
+        assignSourceOnce(blobUrl, true);
+      } catch (err) {
+        if (disposed || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
+        // Fallback to direct streaming if CORS/fetch fails
+        assignSourceOnce(src, true);
       }
-    }
+    };
+
+    void preloadFullVideo(chosenSrc);
 
     // One-time muted decoder unlock on first user interaction after metadata loads
     // (don't use { once: true } so an early tap before metadata arrives still unlocks later)
@@ -281,29 +297,27 @@ export default function ScrollVideoSequence({
     const handleLoadedMetadata = () => {
       if (Number.isFinite(video.duration) && video.duration > 0) {
         durationRef.current = video.duration;
-        setVideoDuration(video.duration);
         video.pause();
         syncVideoTime();
       }
-      updateBufferedStatus();
     };
 
     const handleLoadedData = () => {
       video.pause();
       syncVideoTime();
-      updateBufferedStatus();
+      markReady();
     };
 
     const handleCanPlayThrough = () => {
-      setStatusLabel('Scroll to scrub');
+      markReady();
     };
 
     const handleError = () => {
       if (!fallbackUsedRef.current && alternateSrc !== video.getAttribute('src')) {
         fallbackUsedRef.current = true;
-        assignSourceOnce(alternateSrc, true);
+        void preloadFullVideo(alternateSrc);
       } else {
-        setStatusLabel('Scroll to scrub');
+        markReady();
       }
     };
 
@@ -316,7 +330,6 @@ export default function ScrollVideoSequence({
 
     video.addEventListener('loadedmetadata', handleLoadedMetadata);
     video.addEventListener('loadeddata', handleLoadedData);
-    video.addEventListener('progress', updateBufferedStatus);
     video.addEventListener('canplaythrough', handleCanPlayThrough);
     video.addEventListener('seeked', syncVideoTime);
     video.addEventListener('error', handleError);
@@ -341,31 +354,13 @@ export default function ScrollVideoSequence({
           const targetTime = Math.min(Math.max(p * maxTime, 0), maxTime);
           targetTimeRef.current = targetTime;
 
-          if (timecodeRef.current) {
-            const label = `${targetTime.toFixed(1).padStart(4, '0')}s / ${dur.toFixed(1).padStart(4, '0')}s`;
-            if (label !== lastTimecodeRef.current) {
-              lastTimecodeRef.current = label;
-              timecodeRef.current.textContent = label;
-            }
-          }
-
-          if (progressBarRef.current) {
-            progressBarRef.current.style.transform = `scaleY(${p})`;
-          }
-
-          const idx = Math.min(
-            Math.floor(p * sectionCount),
-            sectionCount - 1
-          );
-          setActiveSection((prev) => (prev === idx ? prev : idx));
-
           syncVideoTime();
         },
         scrollTrigger: {
           trigger: wrapper,
           start: 'top top',
           end: 'bottom bottom',
-          scrub: 0.15,
+          scrub: 0.22,
         },
       });
 
@@ -381,13 +376,13 @@ export default function ScrollVideoSequence({
             cardEl,
             { y: 0, autoAlpha: 1 },
             {
-              y: -24,
+              y: -36,
               autoAlpha: 0,
               ease: 'none',
               scrollTrigger: {
                 trigger: sectionEl,
-                start: 'bottom 70%',
-                end: 'bottom 25%',
+                start: 'top top',
+                end: '45% top',
                 scrub: true,
               },
             }
@@ -417,11 +412,14 @@ export default function ScrollVideoSequence({
     ScrollTrigger.refresh();
 
     return () => {
-      observer?.disconnect();
+      disposed = true;
+      abortController.abort();
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+      }
       ctx.revert();
       video.removeEventListener('loadedmetadata', handleLoadedMetadata);
       video.removeEventListener('loadeddata', handleLoadedData);
-      video.removeEventListener('progress', updateBufferedStatus);
       video.removeEventListener('canplaythrough', handleCanPlayThrough);
       video.removeEventListener('seeked', syncVideoTime);
       video.removeEventListener('error', handleError);
@@ -429,22 +427,18 @@ export default function ScrollVideoSequence({
     };
   }, [highSrc, lowSrc, sectionCount]);
 
-  const scrollToSection = (index: number) => {
-    const el = sectionRefs.current[index];
-    if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
-  const currentSection = sections[activeSection];
-  const activeChapterLabel = String(activeSection + 1).padStart(2, '0');
-  const totalChapterLabel = String(sectionCount).padStart(2, '0');
-
   return (
     <div
       ref={rootRef}
-      className="relative w-full select-none"
+      className="relative w-full"
       style={{ color: 'var(--neu-text)' }}
     >
+      {showLoader && (
+        <LoadingScreen
+          progress={loadProgress}
+          visible={!isLoaded}
+        />
+      )}
       {/* Fixed Full-Viewport Adaptive HTML5 Video Stage */}
       <div className="pointer-events-none fixed inset-0 z-0 h-[100dvh] w-full overflow-hidden bg-black">
         <video
@@ -453,6 +447,7 @@ export default function ScrollVideoSequence({
           poster={posterSrc}
           muted
           playsInline
+          crossOrigin="anonymous"
           disablePictureInPicture
           disableRemotePlayback
           preload="auto"
@@ -465,236 +460,22 @@ export default function ScrollVideoSequence({
         />
       </div>
 
-      {/* Zero-wait inline bootstrap so video loads & scrubs before React/GSAP chunks arrive */}
-      <script dangerouslySetInnerHTML={{ __html: bootstrapScript }} />
-
-      {/* Tactile Neumorphic Top Navigation Bar */}
-      <header className="pointer-events-none fixed inset-x-0 top-4 z-30 mx-auto flex max-w-7xl items-center justify-between px-4 sm:top-6 sm:px-10 lg:px-14">
-        {/* Brand Crest Pill */}
-        <div className="neu-pill pointer-events-auto flex items-center gap-3 rounded-full px-4 py-2 sm:px-5 sm:py-2.5">
-          <span
-            className="h-2.5 w-2.5 rounded-full"
-            style={{
-              backgroundColor: 'var(--coca-red)',
-              boxShadow: 'var(--coca-red-glow)',
-            }}
-          />
-          <span className="text-sm font-bold tracking-tight sm:text-base">
-            {brandName}
-            <sup className="ml-0.5 text-[10px] font-medium opacity-75">®</sup>
-          </span>
-          <span
-            className="hidden h-3.5 w-[1px] opacity-20 sm:block"
-            style={{ backgroundColor: 'var(--neu-text)' }}
-          />
-          <span
-            className="hidden font-mono text-[10px] uppercase tracking-[0.22em] sm:block"
-            style={{ color: 'var(--neu-muted)' }}
-          >
-            {brandTagline}
-          </span>
-        </div>
-
-        {/* Mobile Chapter Pill */}
-        {currentSection && (
-          <div className="neu-pill pointer-events-auto flex items-center gap-2 rounded-full px-3 py-1.5 md:hidden">
-            <span
-              className="font-mono text-[10px] font-semibold tracking-[0.18em]"
-              style={{ color: 'var(--coca-red)' }}
-            >
-              {activeChapterLabel}/{totalChapterLabel}
-            </span>
-            <span className="text-[11px] font-medium">
-              {currentSection.navLabel}
-            </span>
-          </div>
-        )}
-
-        {/* Desktop Center Section Pill */}
-        {currentSection && (
-          <div className="neu-pill pointer-events-auto hidden items-center gap-3 rounded-full px-4 py-2 md:flex">
-            <span
-              className="font-mono text-[11px] font-semibold tracking-[0.2em]"
-              style={{ color: 'var(--coca-red)' }}
-            >
-              {activeChapterLabel}/{totalChapterLabel}
-            </span>
-            <span
-              className="h-3 w-[1px] opacity-20"
-              style={{ backgroundColor: 'var(--neu-text)' }}
-            />
-            <span className="text-xs font-medium tracking-tight">
-              {currentSection.navLabel} · {currentSection.startTime}s–
-              {activeSection === sectionCount - 1
-                ? videoDuration.toFixed(0)
-                : currentSection.endTime}
-              s
-            </span>
-          </div>
-        )}
-
-        {/* Neumorphic Light / Dark Mode Switch */}
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-          className="neu-pill pointer-events-auto flex items-center gap-2.5 rounded-full p-1.5 pr-3.5 transition-transform active:scale-95"
-        >
-          <span className="neu-inset relative flex h-7 w-13 items-center rounded-full p-1">
-            <span
-              className={`flex h-5 w-5 items-center justify-center rounded-full transition-all duration-300 ${
-                theme === 'light' ? 'translate-x-6' : 'translate-x-0'
-              }`}
-              style={{
-                backgroundColor:
-                  theme === 'light' ? '#ffffff' : 'var(--coca-red)',
-                boxShadow:
-                  theme === 'light'
-                    ? '0 2px 6px rgba(0,0,0,0.2)'
-                    : 'var(--coca-red-glow)',
-                color: theme === 'light' ? '#161618' : '#ffffff',
-              }}
-            >
-              {theme === 'light' ? (
-                <svg
-                  className="h-3 w-3"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                >
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
-                </svg>
-              ) : (
-                <svg
-                  className="h-3 w-3"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                >
-                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-                </svg>
-              )}
-            </span>
-          </span>
-          <span
-            className="font-mono text-[10px] font-medium uppercase tracking-[0.2em]"
-            style={{ color: 'var(--neu-muted)' }}
-          >
-            {theme === 'dark' ? 'Dark' : 'Light'}
-          </span>
-        </button>
-      </header>
-
-      {/* Tactile Neumorphic Side Chapter Dock */}
-      <nav
-        aria-label="Video sections"
-        className="neu-pill fixed right-4 top-1/2 z-30 hidden -translate-y-1/2 flex-col items-end gap-2.5 rounded-3xl px-3.5 py-4 sm:flex lg:right-7"
-      >
-        <div className="relative flex flex-col items-end gap-2.5 pr-3.5">
-          <div
-            aria-hidden="true"
-            className="neu-inset absolute bottom-1 right-0 top-1 w-[3px] overflow-hidden rounded-full"
-          >
-            <div
-              id="hero-video-progress"
-              ref={progressBarRef}
-              className="h-full w-full origin-top rounded-full will-change-transform"
-              style={{
-                transform: 'scaleY(0)',
-                backgroundColor: 'var(--coca-red)',
-                boxShadow: 'var(--coca-red-glow)',
-              }}
-            />
-          </div>
-
-          {sections.map((section, idx) => {
-            const isActive = idx === activeSection;
-            const labelNumber = String(idx + 1).padStart(2, '0');
-
-            return (
-              <button
-                key={section.id}
-                type="button"
-                onClick={() => scrollToSection(idx)}
-                aria-label={`Jump to ${section.navLabel}`}
-                aria-current={isActive ? 'step' : undefined}
-                className="group flex items-center gap-2.5 py-0.5 text-right focus:outline-none"
-              >
-                <span
-                  className={`font-mono text-[10px] font-semibold tracking-[0.16em] transition-all duration-300 ${
-                    isActive
-                      ? 'opacity-100'
-                      : 'opacity-45 group-hover:opacity-100'
-                  }`}
-                  style={{
-                    color: isActive ? 'var(--coca-red)' : 'var(--neu-muted)',
-                  }}
-                >
-                  {labelNumber} · {section.navLabel}
-                </span>
-                <span
-                  className={`block rounded-full transition-all duration-300 ${
-                    isActive
-                      ? 'h-2.5 w-2.5 scale-110'
-                      : 'h-1.5 w-1.5 opacity-45 group-hover:opacity-90'
-                  }`}
-                  style={{
-                    backgroundColor: isActive
-                      ? 'var(--coca-red)'
-                      : 'var(--neu-text)',
-                    boxShadow: isActive ? 'var(--coca-red-glow)' : 'none',
-                  }}
-                />
-              </button>
-            );
-          })}
-        </div>
-      </nav>
-
-      {/* Bottom Floating Telemetry & Scroll Prompt */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-4 z-30 mx-auto flex max-w-7xl items-center justify-between px-4 sm:bottom-6 sm:px-10 lg:px-14">
-        <div className="neu-pill flex items-center gap-2.5 rounded-full px-3.5 py-1.5">
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{
-              backgroundColor: 'var(--coca-red)',
-              boxShadow: 'var(--coca-red-glow)',
-            }}
-          />
-          <span
-            id="hero-video-timecode"
-            ref={timecodeRef}
-            className="font-mono text-[10px] tabular-nums tracking-[0.14em]"
-            style={{ color: 'var(--neu-muted)' }}
-          >
-            00.0s / {videoDuration.toFixed(1)}s
-          </span>
-        </div>
-
-        <div className="neu-pill flex items-center gap-2 rounded-full px-4 py-1.5">
-          <span
-            ref={bufferLabelRef}
-            className="font-mono text-[10px] uppercase tracking-[0.22em]"
-            style={{ color: 'var(--neu-muted)' }}
-          >
-            Scroll to scrub
-          </span>
-          <span
-            className="inline-block h-2 w-2 rounded-full"
-            style={{
-              backgroundColor: 'var(--coca-red)',
-              boxShadow: 'var(--coca-red-glow)',
-            }}
-          />
-        </div>
-      </div>
-
-      {/* 8 Equal Scroll Sections (5s each = ~40s total) */}
+      {/* Equal Scroll Sections — Pure Video & Bold Editorial Typography */}
       <div id="hero-scroll-sections" ref={sectionsWrapperRef} className="relative z-20">
         {sections.map((section, idx) => {
+          if (section.hideOverlay) {
+            return (
+              <section
+                key={section.id}
+                id={section.id}
+                ref={(el) => {
+                  sectionRefs.current[idx] = el;
+                }}
+                className="h-[175dvh] w-full"
+              />
+            );
+          }
+
           const align = section.align ?? 'left';
           const alignmentClasses =
             align === 'center'
@@ -710,78 +491,103 @@ export default function ScrollVideoSequence({
               ref={(el) => {
                 sectionRefs.current[idx] = el;
               }}
-              className="mx-auto flex h-[175dvh] max-w-7xl flex-col justify-end px-4 pb-20 pt-28 sm:px-10 sm:pb-24 lg:px-14"
+              className={`mx-auto flex h-[175dvh] max-w-7xl flex-col px-5 pt-10 sm:px-10 sm:pt-14 lg:px-14 ${idx === 0 ? 'justify-start' : 'justify-end pb-24 sm:pb-28'
+                }`}
             >
-              <div
-                ref={(el) => {
-                  cardRefs.current[idx] = el;
-                }}
-                className={`neu-card flex w-full max-w-md flex-col gap-3 rounded-2xl p-5 sm:max-w-lg sm:rounded-3xl sm:p-7 ${alignmentClasses}`}
-              >
+              {!section.hideOverlay && (
                 <div
-                  className={`flex items-center gap-2.5 ${
-                    align === 'center'
+                  ref={(el) => {
+                    cardRefs.current[idx] = el;
+                  }}
+                  className={`hero-text-shadow flex w-full max-w-xl flex-col gap-4 sm:max-w-2xl sm:gap-5 lg:max-w-3xl ${alignmentClasses} ${idx === 0 ? 'pt-[12dvh] sm:pt-[16dvh]' : ''
+                    }`}
+                  style={{ color: 'var(--overlay-text)' }}
+                >
+                  <div
+                    className={`flex items-center gap-3 ${align === 'center'
                       ? 'justify-center'
                       : align === 'right'
                         ? 'justify-end'
                         : 'justify-start'
-                  }`}
-                >
-                  <span
-                    className="h-1.5 w-6 rounded-full"
-                    style={{
-                      backgroundColor: 'var(--coca-red)',
-                      boxShadow: 'var(--coca-red-glow)',
-                    }}
-                  />
-                  <span
-                    className="font-mono text-[11px] font-semibold uppercase tracking-[0.24em]"
-                    style={{ color: 'var(--neu-muted)' }}
+                      }`}
                   >
-                    {section.eyebrow}
-                  </span>
-                </div>
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{
+                        backgroundColor: 'var(--coca-red)',
+                        boxShadow: 'var(--coca-red-glow)',
+                      }}
+                    />
+                    <span
+                      className="font-mono text-[11px] font-medium uppercase tracking-[0.28em] sm:text-xs"
+                      style={{ color: 'var(--overlay-muted)' }}
+                    >
+                      {section.eyebrow}
+                    </span>
+                  </div>
 
-                <h2 className="text-2xl font-bold tracking-tight sm:text-3xl lg:text-4xl">
-                  {section.title}
-                </h2>
+                  {idx === 0 ? (
+                    <h1 className="font-display script-readable text-balance text-5xl font-normal leading-[1.15] tracking-[0.025em] sm:text-7xl lg:text-8xl xl:text-[5.5rem]">
+                      {isLoaded ? (
+                        <TextType
+                          text={section.title}
+                          typingSpeed={75}
+                          pauseDuration={1500}
+                          deletingSpeed={50}
+                          deleteMode="backspace"
+                          typeEffect="fade"
+                          mistakes={0.2}
+                          cursorStyle="bar"
+                          cursorGlide
+                          showCursor
+                          loop={false}
+                        />
+                      ) : (
+                        <span className="opacity-0">{section.title}</span>
+                      )}
+                    </h1>
+                  ) : (
+                    <h2 className="font-display script-readable text-balance text-5xl font-normal leading-[1.15] tracking-[0.025em] sm:text-7xl lg:text-8xl xl:text-[5.25rem]">
+                      {renderTwoToneHeading(section.title)}
+                    </h2>
+                  )}
 
-                <p
-                  className="text-sm leading-relaxed sm:text-base"
-                  style={{ color: 'var(--neu-muted)' }}
-                >
-                  {section.subtitle}
-                </p>
+                  <p
+                    className="max-w-lg text-balance font-sans text-base font-normal leading-relaxed sm:text-lg lg:text-xl"
+                    style={{ color: 'var(--overlay-muted)' }}
+                  >
+                    {section.subtitle}
+                  </p>
 
-                {section.metrics && section.metrics.length > 0 && (
-                  <div
-                    className={`mt-1 flex flex-wrap gap-3 pt-1 ${
-                      align === 'center'
+                  {section.metrics && section.metrics.length > 0 && (
+                    <div
+                      className={`mt-3 flex flex-wrap gap-8 border-t border-white/15 pt-4 sm:gap-12 ${align === 'center'
                         ? 'justify-center'
                         : align === 'right'
                           ? 'justify-end'
                           : 'justify-start'
-                    }`}
-                  >
-                    {section.metrics.map((metric) => (
-                      <div
-                        key={metric.label}
-                        className="neu-inset flex flex-col gap-0.5 rounded-2xl px-4 py-2.5"
-                      >
-                        <span
-                          className="font-mono text-[9px] font-semibold uppercase tracking-[0.22em]"
-                          style={{ color: 'var(--neu-muted)' }}
+                        }`}
+                    >
+                      {section.metrics.map((metric) => (
+                        <div
+                          key={metric.label}
+                          className="flex flex-col gap-1"
                         >
-                          {metric.label}
-                        </span>
-                        <span className="text-xs font-semibold tracking-tight sm:text-sm">
-                          {metric.value}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                          <span
+                            className="font-mono text-[10px] font-medium uppercase tracking-[0.22em] opacity-70"
+                            style={{ color: 'var(--overlay-muted)' }}
+                          >
+                            {metric.label}
+                          </span>
+                          <span className="font-sans text-sm font-medium tracking-tight sm:text-base lg:text-lg">
+                            {metric.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
           );
         })}

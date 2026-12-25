@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { POSTER_IMAGE_URL } from '@/lib/videoConfig';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -17,10 +18,20 @@ export default function RootLayout({
       <head>
         <link rel="preconnect" href="https://res.cloudinary.com" />
         <link rel="dns-prefetch" href="https://res.cloudinary.com" />
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link
+          rel="preconnect"
+          href="https://fonts.gstatic.com"
+          crossOrigin="anonymous"
+        />
+        <link
+          href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500;1,600;1,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+          rel="stylesheet"
+        />
         <link
           rel="preload"
           as="image"
-          href="https://res.cloudinary.com/icmaprsp/image/upload/v1797769424/coca-cola-poster-v2.webp"
+          href={POSTER_IMAGE_URL}
           type="image/webp"
           fetchPriority="high"
         />
